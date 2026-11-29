@@ -371,6 +371,9 @@ const stripeRefundPayment = async (req, res) => {
     if (!service) {
       throw new ApiError(httpStatus.BAD_REQUEST, "Service not found!");
     }
+    if (service.paymentStatus === "refunded") {
+      throw new ApiError(httpStatus.BAD_REQUEST, "This service has already been refunded.");
+    }
 
     const originalTx = await Transaction.findOne({ transactionId: saleId, serviceId });
     if (!originalTx) {
