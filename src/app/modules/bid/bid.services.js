@@ -22,6 +22,7 @@ const {
   getUserFacingPrice,
 } = require("../../../helpers/calculateCategoryMarkup");
 const { recordTraceability } = require("../../../helpers/traceabilityLogger");
+const { getStripeRefundUnits } = require("../../../helpers/stripeRefundAmount");
 const {
   OPEN_CLAIM_STATUSES,
   syncServiceClaimStatus,
@@ -853,6 +854,10 @@ const resolveAdminClaim = async (req) => {
 
   const claim = await FileClaim.findById(claimId);
   if (!claim) throw new ApiError(404, "Claim not found");
+  // Overwriting an executed decision would drop "executed" and let the money move twice
+  if (claim.finalDecision?.executed) {
+    throw new ApiError(400, "This decision has already been executed and can no longer be changed");
+  }
 
   claim.status = resolutionType === "DISMISSED" ? "rejected" : "resolved";
   claim.finalDecision = {
@@ -964,10 +969,18 @@ const updateStatusFileClaim = async (req) => {
 
 const getAllFileClaims = async (req) => {
   try {
-    const query = req.query;
+    const { date, ...query } = req.query;
+
+    // Optional day filter (YYYY-MM-DD, UTC) applied on the server so pagination stays correct
+    const baseFilter = {};
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      const start = new Date(`${date}T00:00:00.000Z`);
+      const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+      baseFilter.createdAt = { $gte: start, $lt: end };
+    }
 
     const resultQuery = new QueryBuilder(
-      FileClaim.find()
+      FileClaim.find(baseFilter)
         .populate({
           path: "serviceId",
           populate: [
@@ -1217,12 +1230,15 @@ const executeClaimDecision = async (req) => {
       if (transaction.paymentMethod !== "Stripe") {
         throw new ApiError(400, "Automatic refund is supported only for Stripe payments");
       }
-      if (amount > Number(transaction.amount)) {
-        throw new ApiError(400, "Refund amount is more than the amount paid");
-      }
+      // Decision amount is USD; Stripe refunds in the currency that was charged
+      const refundUnits = await getStripeRefundUnits({
+        paymentIntentId: transaction.transactionId,
+        amountUsd: amount,
+        paidUsd: transaction.amount,
+      });
       const refund = await stripe.refunds.create({
         payment_intent: transaction.transactionId,
-        amount: Math.round(amount * 100),
+        amount: refundUnits,
       });
       reference = refund.id;
     } else {
