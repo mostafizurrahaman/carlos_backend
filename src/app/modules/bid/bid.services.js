@@ -854,6 +854,10 @@ const resolveAdminClaim = async (req) => {
 
   const claim = await FileClaim.findById(claimId);
   if (!claim) throw new ApiError(404, "Claim not found");
+  // Overwriting an executed decision would drop "executed" and let the money move twice
+  if (claim.finalDecision?.executed) {
+    throw new ApiError(400, "This decision has already been executed and can no longer be changed");
+  }
 
   claim.status = resolutionType === "DISMISSED" ? "rejected" : "resolved";
   claim.finalDecision = {
@@ -965,10 +969,18 @@ const updateStatusFileClaim = async (req) => {
 
 const getAllFileClaims = async (req) => {
   try {
-    const query = req.query;
+    const { date, ...query } = req.query;
+
+    // Optional day filter (YYYY-MM-DD, UTC) applied on the server so pagination stays correct
+    const baseFilter = {};
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      const start = new Date(`${date}T00:00:00.000Z`);
+      const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+      baseFilter.createdAt = { $gte: start, $lt: end };
+    }
 
     const resultQuery = new QueryBuilder(
-      FileClaim.find()
+      FileClaim.find(baseFilter)
         .populate({
           path: "serviceId",
           populate: [
