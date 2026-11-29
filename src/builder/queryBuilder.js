@@ -7,10 +7,12 @@ class QueryBuilder {
   search(searchableFields) {
     const searchTerm = this.query?.searchTerm;
     if (searchTerm) {
+      // Escape regex characters so input like "(" searches literally instead of throwing
+      const safeTerm = String(searchTerm).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       this.modelQuery = this.modelQuery
         .find({
           $or: searchableFields.map((field) => ({
-            [field]: { $regex: searchTerm, $options: "i" },
+            [field]: { $regex: safeTerm, $options: "i" },
           })),
         })
         .collation({ locale: "en", strength: 2 });
