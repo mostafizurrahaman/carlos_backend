@@ -11,8 +11,10 @@ const Notification = require("../notification/notification.model");
 //  Tickets 
 // ==============================
 const createTicket = async (req) => {
-    const { userId, role } = req.user;
-    const { number, email, description } = req.body;
+    const { userId, role, emailAuth } = req.user;
+    const { number, description } = req.body;
+    // The app does not always send email; fall back to the logged-in account's email
+    const email = req.body.email || emailAuth;
     
     let type;
     if (role === ENUM_USER_ROLE.USER) {

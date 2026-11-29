@@ -5,6 +5,7 @@ const User = require("../user/user.model");
 const {
   LegalDocument,
   LegalConsentEvidence,
+  SystemTraceabilityLog,
 } = require("./legalAgreement.model");
 const { recordTraceability } = require("../../../helpers/traceabilityLogger");
 
