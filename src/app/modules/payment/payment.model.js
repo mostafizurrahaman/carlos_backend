@@ -80,6 +80,13 @@ const transactionSchema = new Schema({
       type: String,
       default: 'USD',
     },
+    // What Stripe actually charged/refunded (amount above is always USD)
+    chargedAmount: {
+      type: Number,
+    },
+    chargedCurrency: {
+      type: String,
+    },
   },
   fileClaimImage:{
     type: [String],

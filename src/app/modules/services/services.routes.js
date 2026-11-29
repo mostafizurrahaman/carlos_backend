@@ -130,6 +130,8 @@ router
   )
   .post(
     "/upload-status-image",
+    // Only the logged-in partner may push their own trip status (was unauthenticated)
+    auth(ENUM_USER_ROLE.PARTNER),
     uploadFile(),
     ServicesController.uploadStatusImage
   );

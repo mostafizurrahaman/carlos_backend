@@ -129,7 +129,8 @@ const globalErrorHandler = (error, req, res, next) => {
     success: false,
     message,
     errorMessages,
-    stack: config.env !== "production" ? error?.stack : undefined,
+    // Stack traces are logged above but never sent to clients: the live server
+    // does not run with NODE_ENV=production, so they were leaking server paths.
   });
 };
 

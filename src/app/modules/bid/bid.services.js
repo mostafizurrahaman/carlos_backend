@@ -656,6 +656,7 @@ const createFileClaim = async (req) => {
 
   // Record digital traceability for the claim submission
   await recordTraceability({
+    req,
     actorId: userId,
     actorRole: role,
     actorEmail: emailAuth,
@@ -793,6 +794,7 @@ const contestClaim = async (req) => {
   }
 
   await recordTraceability({
+    req,
     actorId: userId,
     actorRole: role,
     actorEmail: emailAuth,
@@ -875,6 +877,7 @@ const resolveAdminClaim = async (req) => {
 
   // Record traceability log for claim resolution
   await recordTraceability({
+    req,
     actorId: userId,
     actorRole: "Admin",
     actorEmail: emailAuth,
@@ -907,9 +910,19 @@ const updateStatusFileClaim = async (req) => {
   }
 
   try {
-    const previous = await FileClaim.findById(claimId).select("status").lean();
+    const previous = await FileClaim.findById(claimId)
+      .select("status finalDecision.executed")
+      .lean();
     if (!previous) {
       throw new ApiError(404, "File claim not found.");
+    }
+    // An executed decision (refund / penalty already applied) is final: reopening it
+    // would put the partner's payout back on hold after the money has moved.
+    if (previous.finalDecision?.executed && previous.status !== status) {
+      throw new ApiError(
+        400,
+        "This claim's decision has already been executed; its status can no longer be changed.",
+      );
     }
 
     const result = await FileClaim.findByIdAndUpdate(
@@ -925,6 +938,7 @@ const updateStatusFileClaim = async (req) => {
     if (previous.status !== status) {
       await notifyClaimStatusChange(result, status);
       await recordTraceability({
+        req,
         actorId: userId,
         actorRole: "Admin",
         actorEmail: emailAuth,
@@ -1226,6 +1240,7 @@ const executeClaimDecision = async (req) => {
     }
 
     let reference;
+    let chargedRefund = null;
     if (decision.resolutionType === "REFUND") {
       if (transaction.paymentMethod !== "Stripe") {
         throw new ApiError(400, "Automatic refund is supported only for Stripe payments");
@@ -1241,6 +1256,11 @@ const executeClaimDecision = async (req) => {
         amount: refundUnits,
       });
       reference = refund.id;
+      // Returned to the dashboard so the admin sees what was refunded in the charge currency
+      chargedRefund = {
+        amount: Number(refund.amount) / 100,
+        currency: String(refund.currency || "").toUpperCase(),
+      };
     } else {
       // Penalty goes through applyPenaltyPercent so the wallet and fine record stay consistent
       const percent = (amount / Number(transaction.partnerAmount)) * 100;
@@ -1267,6 +1287,7 @@ const executeClaimDecision = async (req) => {
     );
 
     await recordTraceability({
+      req,
       actorId: userId,
       actorRole: "Admin",
       actorEmail: emailAuth,
@@ -1276,7 +1297,7 @@ const executeClaimDecision = async (req) => {
       metaData: { resolutionType: decision.resolutionType, amount, reference },
     });
 
-    return { claimId, resolutionType: decision.resolutionType, amount, reference };
+    return { claimId, resolutionType: decision.resolutionType, amount, reference, chargedRefund };
   } catch (error) {
     // Nothing (or not everything) moved: unlock so an admin can retry after fixing the cause
     await FileClaim.updateOne(

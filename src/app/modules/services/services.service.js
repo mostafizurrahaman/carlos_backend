@@ -18,6 +18,7 @@ const { calculateCategoryMarkup, getUserFacingPrice } = require("../../../helper
 const { deriveClaimStatus, fillMissingClaimStatus } = require("../../../helpers/claimStatus");
 const User = require("../user/user.model");
 const { NotificationService } = require("../notification/notification.service");
+const { statusLabel } = require("../../../helpers/serviceStatusLabel");
 const VariableCount = require("../variable/variable.count");
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
@@ -1013,8 +1014,8 @@ const updateServicesStatusPartner = async (req) => {
       span: "Estado del Servicio Actualizado"
     },
     message: {
-      eng: `The service status has been updated to "${status}".`,
-      span: `El estado del servicio ha sido actualizado a "${status}".`
+      eng: `The service status has been updated to "${statusLabel(status, "eng")}".`,
+      span: `El estado del servicio ha sido actualizado a "${statusLabel(status, "span")}".`
     },
 
     user: service.user,
@@ -1214,8 +1215,8 @@ const updateServicesStatusUser = async (req) => {
         span: "Estado del Servicio Actualizado"
       },
       message: {
-        eng: `The service status has been updated to "${status}".`,
-        span: `El estado del servicio ha sido actualizado a "${status}".`
+        eng: `The service status has been updated to "${statusLabel(status, "eng")}".`,
+        span: `El estado del servicio ha sido actualizado a "${statusLabel(status, "span")}".`
       },
       user: service.confirmedPartner,
       userType: "Partner",
@@ -1288,8 +1289,8 @@ const updateSellServicesStatusUser = async (req) => {
         span: "Estado del Servicio Actualizado"
       },
       message: {
-        eng: `The service status has been updated to "${status}".`,
-        span: `El estado del servicio ha sido actualizado a "${status}".`
+        eng: `The service status has been updated to "${statusLabel(status, "eng")}".`,
+        span: `El estado del servicio ha sido actualizado a "${statusLabel(status, "span")}".`
       },
       user: service.confirmedPartner,
       userType: "Partner",
@@ -1455,8 +1456,8 @@ const updateSellServicesStatusPartner = async (req) => {
         span: "Estado del Servicio Actualizado"
       },
       message: {
-        eng: `The service status has been updated to "${status}".`,
-        span: `El estado del servicio ha sido actualizado a "${status}".`
+        eng: `The service status has been updated to "${statusLabel(status, "eng")}".`,
+        span: `El estado del servicio ha sido actualizado a "${statusLabel(status, "span")}".`
       },
       user: service.user,
       userType: "User",
@@ -1496,6 +1497,16 @@ const uploadStatusImage = async (req) => {
 
   if (!service) {
     throw new ApiError(httpStatus.NOT_FOUND, "Service not found");
+  }
+
+  if (
+    !service.confirmedPartner ||
+    String(service.confirmedPartner) !== String(req.user?.userId)
+  ) {
+    throw new ApiError(
+      httpStatus.FORBIDDEN,
+      "Only the assigned partner can update this service",
+    );
   }
 
   // =============================
@@ -1691,8 +1702,8 @@ const updateServicesStatus = async (status, serviceId) => {
         span: "Estado del Servicio Actualizado"
       },
       message: {
-        eng: `The service status has been updated to "${status}".`,
-        span: `El estado del servicio ha sido actualizado a "${status}".`
+        eng: `The service status has been updated to "${statusLabel(status, "eng")}".`,
+        span: `El estado del servicio ha sido actualizado a "${statusLabel(status, "span")}".`
       },
       user: service.user,
       userType: "User",

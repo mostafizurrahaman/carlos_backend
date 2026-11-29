@@ -267,6 +267,7 @@ const createLegalDocument = async (req) => {
 
   // Log version update in traceability audit log
   await recordTraceability({
+    req,
     actorId: userId,
     actorRole: "Admin",
     actorEmail: emailAuth,

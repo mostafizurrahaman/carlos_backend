@@ -280,6 +280,8 @@ const stripeCheckAndUpdateStatusSuccess = async (req, res) => {
         email: session.customer_email,
         payId: sessionId,
         currency: "USD",
+        chargedAmount: amount,
+        chargedCurrency: String(session.currency || "").toUpperCase(),
       }
     };
     const newTransaction = await Transaction.create(transactionData);
@@ -408,7 +410,10 @@ const stripeRefundPayment = async (req, res) => {
       transactionId: refund.id,
       paymentDetails: {
         payId: refund.charge,
-        currency: refund.currency,
+        // `amount` is USD; keep the Stripe refund amount/currency alongside it
+        currency: "USD",
+        chargedAmount: Number(refund.amount) / 100,
+        chargedCurrency: String(refund.currency || "").toUpperCase(),
       },
     };
 

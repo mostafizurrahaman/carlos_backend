@@ -302,7 +302,12 @@ const getActivityLog = async (req) => {
   if (email) filterQuery.email = email;
 
   if (searchTerm) {
-    filterQuery.email = { $regex: searchTerm, $options: "i" };
+    // Search the description too (not just the email); escape regex characters
+    const safeTerm = String(searchTerm).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    filterQuery.$or = [
+      { email: { $regex: safeTerm, $options: "i" } },
+      { description: { $regex: safeTerm, $options: "i" } },
+    ];
   }
 
   const skip = (Number(page) - 1) * Number(limit);
@@ -310,7 +315,8 @@ const getActivityLog = async (req) => {
   try {
     const data = await LogAdmin.find(filterQuery)
       .populate('admin')
-      .sort(sort)
+      // `date` is a day string, so break ties by _id to keep the newest entries first
+      .sort(sort === "-date" ? "-date -_id" : sort)
       .skip(skip)
       .limit(Number(limit))
       .select("-__v");
