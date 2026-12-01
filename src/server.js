@@ -1,3 +1,4 @@
+// Rev 19 (2026-12-01): claim refund lock, secured trip photo upload, charged-currency records
 const { errorLogger, logger } = require("./shared/logger");
 const connectDB = require("./connection/connectDB");
 const config = require("./config");
