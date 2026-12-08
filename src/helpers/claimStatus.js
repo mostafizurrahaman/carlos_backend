@@ -2,6 +2,11 @@
 // Single source of truth for a service's claimStatus.
 const OPEN_CLAIM_STATUSES = ["pending", "in-progress"];
 
+// Mongo filter for services that never had a claim. Any claim, open or closed,
+// moves a service to the Claims tab, so active lists use this.
+// null also matches documents without the field (run backfill:claims for old data).
+const NO_CLAIM_FILTER = { $in: ["none", null] };
+
 /**
  * Picks the claim that represents the service's dispute state.
  * Open claims (pending first, then in-progress) win over closed ones;
@@ -72,6 +77,7 @@ const fillMissingClaimStatus = async (services = []) => {
 
 module.exports = {
   OPEN_CLAIM_STATUSES,
+  NO_CLAIM_FILTER,
   pickActiveClaim,
   deriveClaimStatus,
   syncServiceClaimStatus,

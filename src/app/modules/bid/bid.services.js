@@ -25,6 +25,7 @@ const { recordTraceability } = require("../../../helpers/traceabilityLogger");
 const { getStripeRefundUnits } = require("../../../helpers/stripeRefundAmount");
 const {
   OPEN_CLAIM_STATUSES,
+  NO_CLAIM_FILTER,
   syncServiceClaimStatus,
   fillMissingClaimStatus,
 } = require("../../../helpers/claimStatus");
@@ -350,6 +351,8 @@ const filterBidsByHistory = async (req) => {
         },
       }),
       ...(serviceStatus && { status: serviceStatus }),
+      // Won tab: services with any claim (open or resolved) live in the Claims tab
+      ...(bitStatus === "Win" && !serviceStatus && { claimStatus: NO_CLAIM_FILTER }),
     };
 
     const allFilteredBids = await Bids.find(bidQuery)

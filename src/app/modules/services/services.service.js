@@ -15,7 +15,7 @@ const Variable = require("../variable/variable.model");
 const { Transaction, StripeAccount } = require("../payment/payment.model");
 const { Bids, FileClaim } = require("../bid/bid.model");
 const { calculateCategoryMarkup, getUserFacingPrice } = require("../../../helpers/calculateCategoryMarkup");
-const { deriveClaimStatus, fillMissingClaimStatus } = require("../../../helpers/claimStatus");
+const { deriveClaimStatus, fillMissingClaimStatus, NO_CLAIM_FILTER } = require("../../../helpers/claimStatus");
 const User = require("../user/user.model");
 const { NotificationService } = require("../notification/notification.service");
 const { statusLabel } = require("../../../helpers/serviceStatusLabel");
@@ -790,7 +790,8 @@ const getUserServicesWithinOneHour = async (req) => {
   const query = {
     status: { $in: ["accepted", "pick-up", "in-progress"] },
     paymentStatus: "paid",
-    claimStatus: { $nin: ["pending", "in-progress"] },
+    // services with any claim (open or resolved) live in the Claims tab
+    claimStatus: NO_CLAIM_FILTER,
     startDate: {
       $lte: oneHourLater,
     }
@@ -864,11 +865,13 @@ const filterUserByHistory = async (req) => {
     service,
   };
   if (serviceStatus === "claims" || serviceStatus === "disputed") {
-    serviceFilter.claimStatus = { $in: ["pending", "in-progress"] };
+    // every service that has a claim, open or resolved
+    serviceFilter.claimStatus = { $nin: ["none", null] };
   } else {
     serviceFilter.status = serviceStatus;
     if (["in-progress", "accepted", "pick-up"].includes(serviceStatus)) {
-      serviceFilter.claimStatus = { $nin: ["pending", "in-progress"] };
+      // services with any claim (open or resolved) live in the Claims tab
+      serviceFilter.claimStatus = NO_CLAIM_FILTER;
     }
   }
 
