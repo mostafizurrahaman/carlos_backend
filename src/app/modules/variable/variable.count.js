@@ -4,8 +4,8 @@ const { LogsDashboardService } = require("../logs-dashboard/logsdashboard.servic
 const { ContactNumber } = require("../manage/manage.model");
 const Variable = require("./variable.model");
 
-// Stored floor number (1 = ground floor) -> number of floors climbed (ground floor = 0)
-const floorsClimbed = (floorNo) => Math.max(Number(floorNo) - 1, 0) || 0;
+// Floor factor = stored floor number (1 = ground floor -> factor 1, 2 = 1st floor -> factor 2, ...)
+const floorFactor = (floorNo) => Math.max(Number(floorNo), 1) || 1;
 
 const calculateBedCosts = async (data) => {
   const requiredFields = ["weightKG", "loadFloorNo", "unloadFloorNo", "distance"];
@@ -31,10 +31,9 @@ const calculateBedCosts = async (data) => {
     maximumDistanceOfFee: MXDF
   } = variableData; 
 
-  // Floors are stored 1-based by the app: 1 = ground floor, 2 = 1st floor, ...
-  // The weight fee is charged per floor climbed, so ground floor costs nothing.
-  const loadFloors = floorsClimbed(loadFloorNo);
-  const unloadFloors = floorsClimbed(unloadFloorNo);
+  // Per the client spec the ground floor has factor 1, the 1st floor 2, and so on
+  const loadFloors = floorFactor(loadFloorNo);
+  const unloadFloors = floorFactor(unloadFloorNo);
 
   const minimumBit = MNSF + (W * loadFloors * MNWL) + (W * unloadFloors * MNWL) + (distance * MNDF);
   const maximumBit = MXSF + (W * loadFloors * MXWL) + (W * unloadFloors * MXWL) + (distance * MXDF);

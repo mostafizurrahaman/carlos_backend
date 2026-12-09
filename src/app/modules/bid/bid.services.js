@@ -1084,6 +1084,9 @@ const applyPenaltyPercent = async (req, options = {}) => {
 
   const { partnerAmount } = transaction;
   const cutAmount = Number(partnerAmount) * (percentValue / 100);
+  // Before the payout the penalty comes off the amount still to be paid;
+  // after it, the money is already out, so it is recorded against the wallet.
+  const payoutPending = !transaction.isFinish;
 
   const fineTransaction = {
     ...transaction.toObject(),
@@ -1091,7 +1094,7 @@ const applyPenaltyPercent = async (req, options = {}) => {
     payType: "fine",
     finePercent: percentValue,
     fineReason: reason,
-    active: true,
+    active: !payoutPending,
     fileClaimImage: fileClaim.fileClaimImage,
   };
 
@@ -1105,8 +1108,10 @@ const applyPenaltyPercent = async (req, options = {}) => {
       throw new ApiError(404, "User not found or wallet not initialized.");
     }
 
-    user.wallet -= cutAmount;
-    await user.save();
+    if (!payoutPending) {
+      user.wallet -= cutAmount;
+      await user.save();
+    }
 
     await NotificationService.sendNotification({
       title: {
@@ -1114,8 +1119,8 @@ const applyPenaltyPercent = async (req, options = {}) => {
         span: "Sanción Aplicada",
       },
       message: {
-        eng: `A penalty of ${percentValue}% (${reason}) has been deducted from your wallet.`,
-        span: `Se ha deducido una sanción de ${percentValue}% (${reason}) de tu billetera.`,
+        eng: `A penalty of ${percentValue}% (${reason}) has been deducted from your ${payoutPending ? "payout" : "wallet"}.`,
+        span: `Se ha deducido una sanción de ${percentValue}% (${reason}) ${payoutPending ? "de tu pago" : "de tu billetera"}.`,
       },
       user: user._id,
       userType: "User",
@@ -1127,8 +1132,10 @@ const applyPenaltyPercent = async (req, options = {}) => {
       throw new ApiError(404, "Partner not found or wallet not initialized.");
     }
 
-    partner.wallet -= cutAmount;
-    await partner.save();
+    if (!payoutPending) {
+      partner.wallet -= cutAmount;
+      await partner.save();
+    }
 
     await NotificationService.sendNotification({
       title: {
@@ -1136,8 +1143,8 @@ const applyPenaltyPercent = async (req, options = {}) => {
         span: "Sanción Aplicada",
       },
       message: {
-        eng: `A penalty of ${percentValue}% (${reason}) has been deducted from your wallet.`,
-        span: `Se ha deducido una sanción de ${percentValue}% (${reason}) de tu billetera.`,
+        eng: `A penalty of ${percentValue}% (${reason}) has been deducted from your ${payoutPending ? "payout" : "wallet"}.`,
+        span: `Se ha deducido una sanción de ${percentValue}% (${reason}) ${payoutPending ? "de tu pago" : "de tu billetera"}.`,
       },
       user: partner._id,
       userType: "Partner",
@@ -1148,7 +1155,12 @@ const applyPenaltyPercent = async (req, options = {}) => {
   }
 
   const result = await Transaction.create(fineTransaction);
-  transaction.active = false;
+  if (payoutPending) {
+    // Original stays active so the payout runs from it, minus the penalty
+    transaction.partnerAmount = Number(partnerAmount) - cutAmount;
+  } else {
+    transaction.active = false;
+  }
   await transaction.save();
 
   return { service, result };

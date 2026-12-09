@@ -1339,7 +1339,7 @@ const updateSellServicesStatusPartner = async (req) => {
 
   const transaction = await Transaction.findOne(
     { serviceId, active: true },
-    "paymentStatus receiveUserType receiveUser amount isFinish"
+    "paymentStatus receiveUserType receiveUser amount partnerAmount isFinish"
   );
 
   if (!transaction || transaction.paymentStatus !== "Completed") {
