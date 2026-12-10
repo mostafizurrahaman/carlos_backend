@@ -1740,6 +1740,119 @@ const sendUpdateStatus = (serviceId, status, userType) => {
   }
 };
 
+// Releases a partner/seller payout that was deferred while a claim was open.
+// The normal payout runs inside the delivery-confirmation step, but if a claim
+// was open at that moment the payout is held and nothing re-runs it later.
+// Call this after a claim is resolved so the remaining amount is actually paid
+// out through Stripe instead of sitting in the platform balance.
+// It is a safe no-op unless a payout is genuinely due and no claim is still open.
+const releaseHeldPayout = async (serviceId) => {
+  const service = await Services.findById(serviceId);
+  if (!service) return { released: false, reason: "service-not-found" };
+
+  // The payout is only due once the partner has delivered.
+  if (service.partner_status !== "delivered") {
+    return { released: false, reason: "not-delivered" };
+  }
+
+  const transaction = await Transaction.findOne({ serviceId, active: true });
+  if (!transaction || transaction.paymentStatus !== "Completed") {
+    return { released: false, reason: "no-completed-transaction" };
+  }
+  // Already paid out.
+  if (transaction.isFinish) {
+    return { released: false, reason: "already-paid" };
+  }
+
+  // Do not release while any claim on this service is still open.
+  const hasOpenClaim =
+    ["pending", "in-progress"].includes(service.claimStatus) ||
+    (await FileClaim.exists({
+      serviceId: service._id,
+      status: { $in: ["pending", "in-progress"] },
+    }));
+  if (hasOpenClaim) {
+    return { released: false, reason: "claim-still-open" };
+  }
+
+  const receivedUser =
+    transaction.receiveUserType === "Partner"
+      ? await Partner.findById(transaction.receiveUser)
+      : await User.findById(transaction.receiveUser);
+  if (!receivedUser) {
+    return { released: false, reason: "recipient-not-found" };
+  }
+
+  const amount = Number(transaction.partnerAmount);
+
+  // Fully consumed by penalties: nothing to send, just close it out.
+  if (!(amount > 0)) {
+    transaction.isFinish = true;
+    await transaction.save();
+    if (service.status !== "completed") {
+      service.status = "completed";
+      await service.save();
+    }
+    return { released: true, amount: 0, reason: "nothing-to-pay" };
+  }
+
+  const bankAccount = await StripeAccount.findOne({ user: transaction.receiveUser });
+  if (!bankAccount?.stripeAccountId || !bankAccount?.externalAccountId) {
+    throw new ApiError(400, "Invalid bank account data provided!");
+  }
+
+  const stripeAccount = await stripe.accounts.retrieve(bankAccount.stripeAccountId);
+  if (!stripeAccount) {
+    throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Not Found.");
+  }
+  if (stripeAccount.capabilities?.transfers !== "active") {
+    throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Unverified");
+  }
+  const externalAccount = stripeAccount.external_accounts?.data?.find(
+    (acc) => acc.id === bankAccount.externalAccountId
+  );
+  if (!externalAccount) {
+    throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Not Found.");
+  }
+
+  // Convert USD to MXN for the payout, same as the delivery-confirmation flow
+  const { pesoCost } = await VariableCount.convertDollarToPeso(amount);
+  await stripe.transfers.create({
+    amount: Math.round(pesoCost * 100),
+    currency: "mxn",
+    destination: bankAccount.stripeAccountId,
+  });
+  await stripe.payouts.create(
+    { amount: Math.round(pesoCost * 100), currency: "mxn" },
+    { stripeAccount: bankAccount.stripeAccountId }
+  );
+
+  transaction.isFinish = true;
+  await transaction.save();
+
+  receivedUser.wallet = (receivedUser.wallet || 0) + amount;
+  await receivedUser.save();
+
+  if (service.status !== "completed") {
+    service.status = "completed";
+    await service.save();
+  }
+
+  await NotificationService.sendNotification({
+    title: { eng: "Payment Received", span: "Pago Recibido" },
+    message: {
+      eng: `Your held payment has been released. Funds have been transferred to your bank account ending in ${bankAccount.stripeAccountId.slice(-4)}.`,
+      span: `Tu pago retenido ha sido liberado. Los fondos han sido transferidos a tu cuenta bancaria que termina en ${bankAccount.stripeAccountId.slice(-4)}.`,
+    },
+    user: receivedUser._id,
+    userType: transaction.receiveUserType,
+    types: "complete-status",
+    getId: String(serviceId),
+  });
+
+  return { released: true, amount };
+};
+
 const ServicesService = {
   createPostDB,
   updatePostDB,
@@ -1757,7 +1870,8 @@ const ServicesService = {
   updateServicesStatusUser,
   updateSellServicesStatusUser,
   updateSellServicesStatusPartner,
-  uploadStatusImage
+  uploadStatusImage,
+  releaseHeldPayout
 };
 
 module.exports = { ServicesService };

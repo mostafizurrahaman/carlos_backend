@@ -2,6 +2,7 @@ const { default: mongoose } = require("mongoose");
 const ApiError = require("../../../errors/ApiError");
 const Partner = require("../partner/partner.model");
 const Services = require("../services/services.model");
+const { ServicesService } = require("../services/services.service");
 const VariableCount = require("../variable/variable.count");
 const { Review, Bids, FileClaim } = require("./bid.model");
 const { Transaction, StripeAccount } = require("../payment/payment.model");
@@ -878,6 +879,17 @@ const resolveAdminClaim = async (req) => {
   // Keep the service's dispute state in sync with the resolved claim
   await syncServiceClaimStatus(claim.serviceId);
 
+  // NO_ACTION / DISMISSED move no money, so the held partner payout can be
+  // released right away. REFUND / PENALTY move money through "Execute decision",
+  // which releases the (possibly reduced) payout itself — so skip them here.
+  if (resolutionType === "NO_ACTION" || resolutionType === "DISMISSED") {
+    try {
+      await ServicesService.releaseHeldPayout(claim.serviceId);
+    } catch (err) {
+      console.error("Failed to release held payout after resolution:", err.message);
+    }
+  }
+
   // Record traceability log for claim resolution
   await recordTraceability({
     req,
@@ -1312,7 +1324,17 @@ const executeClaimDecision = async (req) => {
       metaData: { resolutionType: decision.resolutionType, amount, reference },
     });
 
-    return { claimId, resolutionType: decision.resolutionType, amount, reference, chargedRefund };
+    // The claim is now settled; release the partner's held payout for the
+    // remaining amount (a penalty has already reduced partnerAmount above).
+    // A refund to the customer does not reduce the partner's payout.
+    let payoutReleased = null;
+    try {
+      payoutReleased = await ServicesService.releaseHeldPayout(claim.serviceId);
+    } catch (err) {
+      console.error("Failed to release held payout after decision:", err.message);
+    }
+
+    return { claimId, resolutionType: decision.resolutionType, amount, reference, chargedRefund, payoutReleased };
   } catch (error) {
     // Nothing (or not everything) moved: unlock so an admin can retry after fixing the cause
     await FileClaim.updateOne(
