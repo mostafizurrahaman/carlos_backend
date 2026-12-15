@@ -1275,7 +1275,8 @@ const executeClaimDecision = async (req) => {
   }
   // Decisions recorded before the settlement rules had a different REFUND meaning
   // (partial amount); make the admin record them again and review the split.
-  if (!decision.settlement) {
+  // Mongoose returns an empty `settlement` object for old records, so check a real field
+  if (decision.settlement?.paidUsd == null) {
     throw new ApiError(
       400,
       "This decision was recorded with the old rules. Record the final decision again to review the refund split, then execute it.",
