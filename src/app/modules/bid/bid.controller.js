@@ -188,6 +188,16 @@ const getAllFileClaims = catchAsync(async (req, res) => {
   });
 });
 
+const getClaimSettlementPreview = catchAsync(async (req, res) => {
+  const result = await BidService.getClaimSettlementPreview(req);
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: "Claim settlement preview",
+    data: result,
+  });
+});
+
 const executeClaimDecision = catchAsync(async (req, res) => {
   const result = await BidService.executeClaimDecision(req);
   sendResponse(res, {
@@ -229,6 +239,7 @@ const BidController = {
   getAllFileClaims,
   getMyFileClaims,
   executeClaimDecision,
+  getClaimSettlementPreview,
 };
 
 module.exports = { BidController };

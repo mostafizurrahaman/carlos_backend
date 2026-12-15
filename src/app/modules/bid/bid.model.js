@@ -159,7 +159,34 @@ const fileClaimSchema = new Schema(
         enum: ["REFUND", "PENALTY_APPLIED", "NO_ACTION", "DISMISSED"],
       },
       decisionNotes: String,
+      // USD amount the decision moves (deduction for a penalty, whole payment for a full refund)
       penaltyOrRefundAmount: Number,
+      // What the admin typed, before conversion to USD
+      amountEntered: Number,
+      amountCurrency: { type: String, enum: ["USD", "MXN"], default: "USD" },
+      // Penalty reason (helpers/claimSettlement CLAIM_REASONS) and its commission policy
+      reasonCode: String,
+      reasonLabel: String,
+      reasonText: String,
+      commissionPolicy: { type: String, enum: ["full", "reduced", null] },
+      // Money split computed by helpers/claimSettlement (all USD)
+      settlement: {
+        paidUsd: Number,
+        payoutUsd: Number,
+        commissionUsd: Number,
+        deductionUsd: Number,
+        commissionRefundUsd: Number,
+        payerRefundUsd: Number,
+        receiverPayoutUsd: Number,
+        platformKeepsUsd: Number,
+      },
+      // Stripe refund actually issued, in the charge currency
+      refundCharged: {
+        amount: Number,
+        currency: String,
+        refundId: String,
+      },
+      executionError: String,
       resolvedAt: Date,
       resolvedBy: { type: mongoose.Schema.ObjectId, ref: "Admin" },
       // Money execution (refund / penalty) is run only after explicit admin confirmation

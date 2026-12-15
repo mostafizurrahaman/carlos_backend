@@ -1107,7 +1107,13 @@ const updateServicesStatusUser = async (req) => {
       );
     }
 
-    if (status === "delivery-confirmed") {
+    // A settled transaction (already paid out, or closed by a claim decision such
+    // as a full refund) must never be paid again
+    if (
+      status === "delivery-confirmed" &&
+      !transaction.isFinish &&
+      Number(transaction.partnerAmount) > 0
+    ) {
       // Hold payout while a claim on this service is still open
       const hasOpenClaim =
         ["pending", "in-progress"].includes(service.claimStatus) ||
@@ -1356,7 +1362,13 @@ const updateSellServicesStatusPartner = async (req) => {
   }
 
   try {
-    if (status === "delivery-confirmed") {
+    // A settled transaction (already paid out, or closed by a claim decision such
+    // as a full refund) must never be paid again
+    if (
+      status === "delivery-confirmed" &&
+      !transaction.isFinish &&
+      Number(transaction.partnerAmount) > 0
+    ) {
       // Hold payout while a claim on this service is still open
       const hasOpenClaim =
         ["pending", "in-progress"].includes(service.claimStatus) ||
@@ -1597,7 +1609,13 @@ const updateServicesStatus = async (status, serviceId) => {
       throw new ApiError(httpStatus.NOT_FOUND, "Recipient user not found for the transaction.");
     }
 
-    if (status === "delivery-confirmed") {
+    // A settled transaction (already paid out, or closed by a claim decision such
+    // as a full refund) must never be paid again
+    if (
+      status === "delivery-confirmed" &&
+      !transaction.isFinish &&
+      Number(transaction.partnerAmount) > 0
+    ) {
       // Hold payout while a claim on this service is still open
       const hasOpenClaim =
         ["pending", "in-progress"].includes(service.claimStatus) ||
@@ -1817,14 +1835,15 @@ const releaseHeldPayout = async (serviceId) => {
 
   // Convert USD to MXN for the payout, same as the delivery-confirmation flow
   const { pesoCost } = await VariableCount.convertDollarToPeso(amount);
-  await stripe.transfers.create({
-    amount: Math.round(pesoCost * 100),
-    currency: "mxn",
-    destination: bankAccount.stripeAccountId,
-  });
+  const units = Math.round(pesoCost * 100);
+  // Idempotency keys: a release triggered twice (claim decision + account connect) pays once
+  await stripe.transfers.create(
+    { amount: units, currency: "mxn", destination: bankAccount.stripeAccountId },
+    { idempotencyKey: `held-transfer-${transaction._id}-${units}` }
+  );
   await stripe.payouts.create(
-    { amount: Math.round(pesoCost * 100), currency: "mxn" },
-    { stripeAccount: bankAccount.stripeAccountId }
+    { amount: units, currency: "mxn" },
+    { stripeAccount: bankAccount.stripeAccountId, idempotencyKey: `held-payout-${transaction._id}-${units}` }
   );
 
   transaction.isFinish = true;
@@ -1853,6 +1872,26 @@ const releaseHeldPayout = async (serviceId) => {
   return { released: true, amount };
 };
 
+// Payouts held because the receiver had no valid Stripe account are released
+// once they connect one. Each call is a safe no-op unless a payout is due.
+const releaseHeldPayoutsForUser = async (userId) => {
+  const pending = await Transaction.find({
+    receiveUser: userId,
+    active: true,
+    paymentStatus: "Completed",
+    isFinish: false,
+  }).select("serviceId");
+  const results = [];
+  for (const tx of pending) {
+    try {
+      results.push({ serviceId: tx.serviceId, ...(await releaseHeldPayout(tx.serviceId)) });
+    } catch (err) {
+      results.push({ serviceId: tx.serviceId, released: false, reason: err.message });
+    }
+  }
+  return results;
+};
+
 const ServicesService = {
   createPostDB,
   updatePostDB,
@@ -1871,7 +1910,8 @@ const ServicesService = {
   updateSellServicesStatusUser,
   updateSellServicesStatusPartner,
   uploadStatusImage,
-  releaseHeldPayout
+  releaseHeldPayout,
+  releaseHeldPayoutsForUser,
 };
 
 module.exports = { ServicesService };

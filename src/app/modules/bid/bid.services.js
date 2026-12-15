@@ -25,6 +25,12 @@ const {
 const { recordTraceability } = require("../../../helpers/traceabilityLogger");
 const { getStripeRefundUnits } = require("../../../helpers/stripeRefundAmount");
 const {
+  buildClaimDecision,
+  computeClaimSettlement,
+  getClaimReasons,
+  round2,
+} = require("../../../helpers/claimSettlement");
+const {
   OPEN_CLAIM_STATUSES,
   NO_CLAIM_FILTER,
   syncServiceClaimStatus,
@@ -839,23 +845,20 @@ const contestClaim = async (req) => {
 
 // Admin finalizes and resolves a claim with a formal decision
 const resolveAdminClaim = async (req) => {
-  const { claimId, resolutionType, decisionNotes, penaltyOrRefundAmount } =
-    req.body;
+  const {
+    claimId,
+    resolutionType,
+    decisionNotes,
+    // Penalty/deduction amount as typed (amountCurrency). Ignored for REFUND (always the full payment).
+    penaltyOrRefundAmount,
+    amountCurrency,
+    reasonCode,
+    reasonText,
+  } = req.body;
   const { userId, emailAuth } = req.user;
 
   if (!claimId || !mongoose.isValidObjectId(claimId)) {
     throw new ApiError(400, "Valid claimId is required");
-  }
-  if (
-    !resolutionType ||
-    !["REFUND", "PENALTY_APPLIED", "NO_ACTION", "DISMISSED"].includes(
-      resolutionType,
-    )
-  ) {
-    throw new ApiError(
-      400,
-      "Valid resolutionType (REFUND, PENALTY_APPLIED, NO_ACTION, DISMISSED) is required",
-    );
   }
 
   const claim = await FileClaim.findById(claimId);
@@ -865,11 +868,31 @@ const resolveAdminClaim = async (req) => {
     throw new ApiError(400, "This decision has already been executed and can no longer be changed");
   }
 
+  const service = await Services.findById(claim.serviceId).select("mainService").lean();
+  const transaction = await Transaction.findOne({ serviceId: claim.serviceId, active: true });
+  // Validates the amount cap / reason and computes the money split shown to the admin
+  const decision = await buildClaimDecision({
+    service,
+    transaction,
+    resolutionType,
+    amount: penaltyOrRefundAmount,
+    amountCurrency,
+    reasonCode,
+    reasonText,
+  });
+
   claim.status = resolutionType === "DISMISSED" ? "rejected" : "resolved";
   claim.finalDecision = {
     resolutionType,
     decisionNotes: decisionNotes || "",
-    penaltyOrRefundAmount: Number(penaltyOrRefundAmount || 0),
+    penaltyOrRefundAmount: decision.penaltyOrRefundAmount,
+    amountEntered: decision.amountEntered,
+    amountCurrency: decision.amountCurrency,
+    reasonCode: decision.reasonCode,
+    reasonLabel: decision.reasonLabel,
+    reasonText: decision.reasonText,
+    commissionPolicy: decision.commissionPolicy,
+    settlement: decision.settlement,
     resolvedAt: new Date(),
     resolvedBy: userId,
   };
@@ -899,7 +922,15 @@ const resolveAdminClaim = async (req) => {
     actionType: "CLAIM_RESOLVED",
     targetEntity: "FileClaim",
     targetId: claim._id,
-    metaData: { resolutionType, penaltyOrRefundAmount, decisionNotes },
+    metaData: {
+      resolutionType,
+      penaltyOrRefundAmount: decision.penaltyOrRefundAmount,
+      amountEntered: decision.amountEntered,
+      amountCurrency: decision.amountCurrency,
+      reasonCode: decision.reasonCode,
+      settlement: decision.settlement,
+      decisionNotes,
+    },
   });
 
   // Notify BOTH parties of the decision
@@ -1218,6 +1249,9 @@ const statusServicesDetails = async (req) => {
 
 // Admin-confirmed execution of a resolved claim's money decision.
 // Nothing moves money until the admin sends confirm: true.
+// The split comes from helpers/claimSettlement: the payer (customer on a move,
+// buyer partner on a sell) is refunded through Stripe, the receiver's payout is
+// reduced by the deduction, and the remaining payout is released.
 const executeClaimDecision = async (req) => {
   const { claimId, confirm } = req.body;
   const { userId, emailAuth } = req.user;
@@ -1239,9 +1273,13 @@ const executeClaimDecision = async (req) => {
   if (!["REFUND", "PENALTY_APPLIED"].includes(decision.resolutionType)) {
     throw new ApiError(400, "This decision does not move money");
   }
-  const amount = Number(decision.penaltyOrRefundAmount || 0);
-  if (!(amount > 0)) {
-    throw new ApiError(400, "Decision amount must be greater than zero");
+  // Decisions recorded before the settlement rules had a different REFUND meaning
+  // (partial amount); make the admin record them again and review the split.
+  if (!decision.settlement) {
+    throw new ApiError(
+      400,
+      "This decision was recorded with the old rules. Record the final decision again to review the refund split, then execute it.",
+    );
   }
 
   // Lock first so the same decision cannot run twice
@@ -1253,6 +1291,7 @@ const executeClaimDecision = async (req) => {
         "finalDecision.executedAt": new Date(),
         "finalDecision.executedBy": userId,
       },
+      $unset: { "finalDecision.executionError": "" },
     },
     { new: true },
   );
@@ -1260,58 +1299,190 @@ const executeClaimDecision = async (req) => {
     throw new ApiError(409, "This decision has already been executed");
   }
 
+  // Once the Stripe refund is out, the decision must stay locked: a retry would refund twice.
+  let refundIssued = false;
+  let reference = null;
   try {
+    const service = await Services.findById(claim.serviceId);
+    if (!service) throw new ApiError(404, "Service not found");
+
     const transaction = await Transaction.findOne({ serviceId: claim.serviceId, active: true });
     if (!transaction || transaction.paymentStatus !== "Completed") {
       throw new ApiError(400, "No completed payment found for this service");
     }
 
-    let reference;
+    // Recompute on the live payment; the USD deduction was fixed when the decision was recorded
+    const settlement = computeClaimSettlement({
+      resolutionType: decision.resolutionType,
+      paidUsd: transaction.amount,
+      payoutUsd: transaction.partnerAmount,
+      deductionUsd: decision.penaltyOrRefundAmount,
+      commissionPolicy: decision.commissionPolicy || "full",
+    });
+
+    const payoutAlreadySent = !!transaction.isFinish;
+    const reasonText =
+      decision.reasonText || decision.reasonLabel || decision.decisionNotes || claim.claimType;
+
+    // 1. Take the deduction off the receiver's pending payout BEFORE refunding,
+    //    so a refunded claim can never be followed by the full payout.
+    const previousPayout = { partnerAmount: transaction.partnerAmount, isFinish: transaction.isFinish };
+    let payoutReduced = false;
+    if (settlement.deductionUsd > 0 && !payoutAlreadySent) {
+      transaction.partnerAmount = settlement.receiverPayoutUsd;
+      if (!(settlement.receiverPayoutUsd > 0)) {
+        transaction.isFinish = true; // nothing left to pay this receiver
+      }
+      await transaction.save();
+      payoutReduced = true;
+    }
+
+    // 2. Refund the payer in the currency they were charged
     let chargedRefund = null;
-    if (decision.resolutionType === "REFUND") {
-      if (transaction.paymentMethod !== "Stripe") {
-        throw new ApiError(400, "Automatic refund is supported only for Stripe payments");
-      }
-      // Decision amount is USD; Stripe refunds in the currency that was charged
-      const refundUnits = await getStripeRefundUnits({
-        paymentIntentId: transaction.transactionId,
-        amountUsd: amount,
-        paidUsd: transaction.amount,
-      });
-      const refund = await stripe.refunds.create({
-        payment_intent: transaction.transactionId,
-        amount: refundUnits,
-      });
-      reference = refund.id;
-      // Returned to the dashboard so the admin sees what was refunded in the charge currency
-      chargedRefund = {
-        amount: Number(refund.amount) / 100,
-        currency: String(refund.currency || "").toUpperCase(),
-      };
-    } else {
-      // Penalty goes through applyPenaltyPercent so the wallet and fine record stay consistent
-      const percent = (amount / Number(transaction.partnerAmount)) * 100;
-      if (!(percent > 0 && percent <= 100)) {
-        throw new ApiError(400, "Penalty amount is more than the partner amount");
-      }
-      await applyPenaltyPercent(
-        {
-          body: {
-            serviceId: String(claim.serviceId),
-            amountPercent: percent,
-            reason: decision.decisionNotes || claim.claimType,
-            id: String(claim._id),
+    if (settlement.payerRefundUsd > 0) {
+      try {
+        if (transaction.paymentMethod !== "Stripe") {
+          throw new ApiError(400, "Automatic refund is supported only for Stripe payments");
+        }
+        const refundUnits = await getStripeRefundUnits({
+          paymentIntentId: transaction.transactionId,
+          amountUsd: settlement.payerRefundUsd,
+          paidUsd: transaction.amount,
+        });
+        const refund = await stripe.refunds.create(
+          {
+            payment_intent: transaction.transactionId,
+            amount: refundUnits,
+            metadata: { claimId: String(claim._id), serviceId: String(claim.serviceId) },
           },
-        },
-        { fromDecision: true },
-      );
-      reference = "penalty-applied";
+          { idempotencyKey: `claim-refund-${claim._id}-${refundUnits}` },
+        );
+        refundIssued = true;
+        reference = refund.id;
+        chargedRefund = {
+          amount: Number(refund.amount) / 100,
+          currency: String(refund.currency || "").toUpperCase(),
+          refundId: refund.id,
+        };
+      } catch (refundError) {
+        if (payoutReduced) {
+          transaction.partnerAmount = previousPayout.partnerAmount;
+          transaction.isFinish = previousPayout.isFinish;
+          await transaction.save();
+        }
+        throw refundError;
+      }
     }
 
     await FileClaim.updateOne(
       { _id: claimId },
-      { $set: { "finalDecision.executionRef": reference } },
+      {
+        $set: {
+          "finalDecision.executionRef": reference || "deduction-applied",
+          "finalDecision.settlement": settlement,
+          ...(chargedRefund && { "finalDecision.refundCharged": chargedRefund }),
+        },
+      },
     );
+
+    // 3. Payout already sent earlier: recover the deduction from the receiver's wallet
+    const receiver =
+      transaction.receiveUserType === "Partner"
+        ? await Partner.findById(transaction.receiveUser)
+        : await User.findById(transaction.receiveUser);
+    if (settlement.deductionUsd > 0 && payoutAlreadySent && receiver) {
+      receiver.wallet = round2((receiver.wallet || 0) - settlement.deductionUsd);
+      await receiver.save();
+    }
+
+    // 4. History records (active: false so the service's payment record stays the active one;
+    //    the fine has amount 0 so income totals are not inflated)
+    if (chargedRefund) {
+      await Transaction.create({
+        serviceId: claim.serviceId,
+        payUser: transaction.payUser,
+        payUserType: transaction.payUserType,
+        receiveUser: transaction.receiveUser,
+        receiveUserType: transaction.receiveUserType,
+        isFinish: true,
+        active: false,
+        paymentMethod: "Stripe",
+        amount: settlement.payerRefundUsd,
+        paymentStatus: "Refunded",
+        transactionId: chargedRefund.refundId,
+        fineReason: reasonText,
+        paymentDetails: {
+          currency: "USD",
+          chargedAmount: chargedRefund.amount,
+          chargedCurrency: chargedRefund.currency,
+        },
+      });
+    }
+    if (decision.resolutionType === "PENALTY_APPLIED" && settlement.deductionUsd > 0) {
+      await Transaction.create({
+        serviceId: claim.serviceId,
+        payUser: transaction.payUser,
+        payUserType: transaction.payUserType,
+        receiveUser: transaction.receiveUser,
+        receiveUserType: transaction.receiveUserType,
+        isFinish: true,
+        active: false,
+        paymentMethod: transaction.paymentMethod,
+        amount: 0,
+        partnerAmount: settlement.deductionUsd,
+        paymentStatus: "Completed",
+        payType: "fine",
+        finePercent: settlement.payoutUsd > 0 ? round2((settlement.deductionUsd / settlement.payoutUsd) * 100) : null,
+        fineReason: reasonText,
+        transactionId: reference || transaction.transactionId,
+        fileClaimImage: claim.fileClaimImage,
+      });
+    }
+
+    // Full refund closes the payment (same flag the sale-refund flow uses, blocks a second refund)
+    if (decision.resolutionType === "REFUND") {
+      service.paymentStatus = "refunded";
+      await service.save();
+    }
+
+    // 5. Tell both parties what moved
+    const payerUserType = transaction.payUserType === "Partner" ? "Partner" : "User";
+    if (chargedRefund) {
+      const shown = `${chargedRefund.amount.toFixed(2)} ${chargedRefund.currency}`;
+      await NotificationService.sendNotification({
+        title: { eng: "Refund Issued", span: "Reembolso Emitido" },
+        message: {
+          eng: `A refund of ${shown} for your claim has been sent to your original payment method.`,
+          span: `Se ha enviado un reembolso de ${shown} por tu reclamo a tu método de pago original.`,
+        },
+        user: transaction.payUser,
+        userType: payerUserType,
+        types: "none",
+        getId: String(claim.serviceId),
+      });
+    }
+    if (receiver && settlement.deductionUsd > 0) {
+      const d = `${settlement.deductionUsd.toFixed(2)} USD`;
+      const from = payoutAlreadySent ? { eng: "wallet", span: "billetera" } : { eng: "payout", span: "pago" };
+      const message =
+        decision.resolutionType === "REFUND"
+          ? {
+              eng: `The claim was resolved with a full refund to the other party. ${d} has been deducted from your ${from.eng}.`,
+              span: `El reclamo se resolvió con un reembolso completo a la otra parte. Se han deducido ${d} de tu ${from.span}.`,
+            }
+          : {
+              eng: `A deduction of ${d} (${reasonText}) has been applied to your ${from.eng}.`,
+              span: `Se ha aplicado una deducción de ${d} (${reasonText}) a tu ${from.span}.`,
+            };
+      await NotificationService.sendNotification({
+        title: { eng: "Claim Deduction Applied", span: "Deducción por Reclamo Aplicada" },
+        message,
+        user: receiver._id,
+        userType: transaction.receiveUserType,
+        types: "none",
+        getId: String(claim.serviceId),
+      });
+    }
 
     await recordTraceability({
       req,
@@ -1321,22 +1492,52 @@ const executeClaimDecision = async (req) => {
       actionType: "CLAIM_DECISION_EXECUTED",
       targetEntity: "FileClaim",
       targetId: claim._id,
-      metaData: { resolutionType: decision.resolutionType, amount, reference },
+      metaData: {
+        resolutionType: decision.resolutionType,
+        settlement,
+        reference,
+        chargedRefund,
+        payoutAlreadySent,
+      },
     });
 
-    // The claim is now settled; release the partner's held payout for the
-    // remaining amount (a penalty has already reduced partnerAmount above).
-    // A refund to the customer does not reduce the partner's payout.
+    // 6. Release whatever is left of the receiver's payout. If they have no valid
+    //    Stripe account yet it stays held and is released when they connect one.
     let payoutReleased = null;
     try {
       payoutReleased = await ServicesService.releaseHeldPayout(claim.serviceId);
     } catch (err) {
+      payoutReleased = { released: false, reason: err.message };
       console.error("Failed to release held payout after decision:", err.message);
     }
 
-    return { claimId, resolutionType: decision.resolutionType, amount, reference, chargedRefund, payoutReleased };
+    return {
+      claimId,
+      resolutionType: decision.resolutionType,
+      settlement,
+      reference,
+      chargedRefund,
+      payoutAlreadySent,
+      payoutReleased,
+    };
   } catch (error) {
-    // Nothing (or not everything) moved: unlock so an admin can retry after fixing the cause
+    if (refundIssued) {
+      // Money already left Stripe: keep the decision locked and record what failed
+      await FileClaim.updateOne(
+        { _id: claimId },
+        {
+          $set: {
+            "finalDecision.executionRef": reference,
+            "finalDecision.executionError": String(error?.message || error),
+          },
+        },
+      );
+      throw new ApiError(
+        500,
+        `The refund was issued (${reference}) but the settlement did not finish: ${error?.message}. Do not execute again; contact support.`,
+      );
+    }
+    // Nothing moved: unlock so an admin can retry after fixing the cause
     await FileClaim.updateOne(
       { _id: claimId },
       {
@@ -1346,6 +1547,59 @@ const executeClaimDecision = async (req) => {
     );
     throw error;
   }
+};
+
+// Dashboard preview of a decision before it is recorded: the reasons for this
+// kind of claim and the exact refund / payout / commission split.
+const getClaimSettlementPreview = async (req) => {
+  const { claimId, resolutionType, amount, amountCurrency, reasonCode, reasonText } = req.query;
+  if (!claimId || !mongoose.isValidObjectId(claimId)) {
+    throw new ApiError(400, "Valid claimId is required");
+  }
+  const claim = await FileClaim.findById(claimId).select("serviceId").lean();
+  if (!claim) throw new ApiError(404, "Claim not found");
+
+  const service = await Services.findById(claim.serviceId).select("mainService winBid").lean();
+  const transaction = await Transaction.findOne({ serviceId: claim.serviceId, active: true }).lean();
+  const hasPayment = !!transaction && transaction.paymentStatus === "Completed";
+
+  const result = {
+    mainService: service?.mainService === "sell" ? "sell" : "move",
+    reasons: getClaimReasons(service?.mainService),
+    hasPayment,
+    payment: hasPayment
+      ? {
+          paidUsd: round2(transaction.amount),
+          payoutUsd: round2(transaction.partnerAmount),
+          commissionUsd: round2(Math.max(transaction.amount - transaction.partnerAmount, 0)),
+          chargedAmount: transaction.paymentDetails?.chargedAmount ?? null,
+          chargedCurrency: transaction.paymentDetails?.chargedCurrency || "USD",
+          payoutAlreadySent: !!transaction.isFinish,
+          payerRole: transaction.payUserType,
+          receiverRole: transaction.receiveUserType,
+        }
+      : null,
+    decision: null,
+    error: null,
+  };
+
+  if (resolutionType) {
+    try {
+      result.decision = await buildClaimDecision({
+        service,
+        transaction,
+        resolutionType,
+        amount,
+        amountCurrency,
+        reasonCode,
+        reasonText,
+      });
+    } catch (err) {
+      // A validation message (e.g. amount over the cap) is shown in the form, not thrown
+      result.error = err.message;
+    }
+  }
+  return result;
 };
 
 // Claims on the caller's services.
@@ -1456,6 +1710,7 @@ const BidService = {
   getMyFileClaims,
   getServiceOffers,
   executeClaimDecision,
+  getClaimSettlementPreview,
 };
 
 module.exports = { BidService };

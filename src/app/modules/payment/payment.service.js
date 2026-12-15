@@ -619,6 +619,13 @@ const saveStripeAccount = async (req, res) => {
       );
     }
 
+    // Release any payout that was held while this user had no valid Stripe account
+    try {
+      await ServicesService.releaseHeldPayoutsForUser(userId);
+    } catch (releaseErr) {
+      console.error("Failed to release held payouts after account connect:", releaseErr.message);
+    }
+
     return newStripeAccount;
   } catch (err) {
     console.error(err);
@@ -698,6 +705,13 @@ const updateStripeAccount = async (req, res) => {
     }
 
 
+
+    // Release any payout that was held while this user had no valid Stripe account
+    try {
+      await ServicesService.releaseHeldPayoutsForUser(userId);
+    } catch (releaseErr) {
+      console.error("Failed to release held payouts after account connect:", releaseErr.message);
+    }
 
     return newStripeAccount;
   } catch (err) {
