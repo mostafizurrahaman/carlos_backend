@@ -187,6 +187,8 @@ const fileClaimSchema = new Schema(
         refundId: String,
       },
       executionError: String,
+      // What happened to the receiver's payout after the decision (released / held: reason)
+      payoutStatus: String,
       resolvedAt: Date,
       resolvedBy: { type: mongoose.Schema.ObjectId, ref: "Admin" },
       // Money execution (refund / penalty) is run only after explicit admin confirmation

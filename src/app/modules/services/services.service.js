@@ -1162,28 +1162,14 @@ const updateServicesStatusUser = async (req) => {
       }
 
       // Convert USD to MXN for the payout
-      const { pesoCost } = await VariableCount.convertDollarToPeso(amount);
-      const transfer = await stripe.transfers.create({
-        amount: Math.round(pesoCost * 100),
-        currency: 'mxn',
-        destination: bankAccount?.stripeAccountId,
-      });
-
-      // Perform the payout in MXN
-      const payout = await stripe.payouts.create(
-        {
-          amount: Math.round(pesoCost * 100),
-          currency: 'mxn',
-        },
-        {
-          stripeAccount: bankAccount?.stripeAccountId,
-        }
-      );
+      const { recovered: debtRecovered, payable: payoutAmount } = payoutAfterDebt(receivedUser, amount);
+      await sendPayout({ amountUsd: payoutAmount, destination: bankAccount?.stripeAccountId });
 
       // console.log("Payout successful:", payout);
 
       transaction.isFinish = true;
       await transaction.save();
+      await settleClaimDebt(receivedUser, debtRecovered);
 
       await NotificationService.sendNotification({
         title: {
@@ -1417,26 +1403,12 @@ const updateSellServicesStatusPartner = async (req) => {
       }
 
       // Convert USD to MXN for the payout
-      const { pesoCost } = await VariableCount.convertDollarToPeso(amount);
-      const transfer = await stripe.transfers.create({
-        amount: Math.round(pesoCost * 100),
-        currency: 'mxn',
-        destination: bankAccount?.stripeAccountId,
-      });
-
-      // Perform the payout in MXN
-      const payout = await stripe.payouts.create(
-        {
-          amount: Math.round(pesoCost * 100),
-          currency: 'mxn',
-        },
-        {
-          stripeAccount: bankAccount?.stripeAccountId,
-        }
-      );
+      const { recovered: debtRecovered, payable: payoutAmount } = payoutAfterDebt(receivedUser, amount);
+      await sendPayout({ amountUsd: payoutAmount, destination: bankAccount?.stripeAccountId });
 
       transaction.isFinish = true;
       await transaction.save();
+      await settleClaimDebt(receivedUser, debtRecovered);
 
       await NotificationService.sendNotification({
         title: {
@@ -1664,28 +1636,14 @@ const updateServicesStatus = async (status, serviceId) => {
       }
 
       // Convert USD to MXN for the payout
-      const { pesoCost } = await VariableCount.convertDollarToPeso(amount);
-      const transfer = await stripe.transfers.create({
-        amount: Math.round(pesoCost * 100),
-        currency: 'mxn',
-        destination: bankAccount?.stripeAccountId,
-      });
-
-      // Perform the payout in MXN
-      const payout = await stripe.payouts.create(
-        {
-          amount: Math.round(pesoCost * 100),
-          currency: 'mxn',
-        },
-        {
-          stripeAccount: bankAccount?.stripeAccountId,
-        }
-      );
+      const { recovered: debtRecovered, payable: payoutAmount } = payoutAfterDebt(receivedUser, amount);
+      await sendPayout({ amountUsd: payoutAmount, destination: bankAccount?.stripeAccountId });
 
       // console.log("Payout successful:", payout);
 
       transaction.isFinish = true;
       await transaction.save();
+      await settleClaimDebt(receivedUser, debtRecovered);
 
       await NotificationService.sendNotification({
         title: {
@@ -1758,24 +1716,57 @@ const sendUpdateStatus = (serviceId, status, userType) => {
   }
 };
 
+// Claim deductions taken after a payout was already sent are recovered from the
+// receiver's next payouts (wallet already shows the net entitlement; only the
+// money sent to the bank is reduced).
+const payoutAfterDebt = (receivedUser, amount) => {
+  const debt = Math.max(Number(receivedUser?.claimDebt) || 0, 0);
+  const recovered = Math.min(debt, amount);
+  return { recovered: Math.round(recovered * 100) / 100, payable: Math.round((amount - recovered) * 100) / 100 };
+};
+
+const settleClaimDebt = async (receivedUser, recovered) => {
+  if (!(recovered > 0)) return;
+  receivedUser.claimDebt = Math.round(((Number(receivedUser.claimDebt) || 0) - recovered) * 100) / 100;
+  await receivedUser.save();
+};
+
+// Transfer + bank payout in MXN for an amount in USD. A zero amount sends nothing.
+const sendPayout = async ({ amountUsd, destination, keyPrefix, transactionId }) => {
+  if (!(amountUsd > 0)) return null;
+  const { pesoCost } = await VariableCount.convertDollarToPeso(amountUsd);
+  const units = Math.round(pesoCost * 100);
+  const withKey = (suffix) => (keyPrefix ? { idempotencyKey: `${keyPrefix}-${suffix}-${transactionId}-${units}` } : {});
+  const transfer = await stripe.transfers.create(
+    { amount: units, currency: "mxn", destination },
+    withKey("transfer"),
+  );
+  const payout = await stripe.payouts.create(
+    { amount: units, currency: "mxn" },
+    { stripeAccount: destination, ...withKey("payout") },
+  );
+  return { transfer, payout, units };
+};
+
 // Releases a partner/seller payout that was deferred while a claim was open.
 // The normal payout runs inside the delivery-confirmation step, but if a claim
 // was open at that moment the payout is held and nothing re-runs it later.
-// Call this after a claim is resolved so the remaining amount is actually paid
-// out through Stripe instead of sitting in the platform balance.
+// It is due when the partner has delivered OR a claim decision settled the
+// payment (transaction.claimSettled), so the remainder is paid as soon as the
+// admin resolves the claim, without waiting for the delivery to be confirmed.
 // It is a safe no-op unless a payout is genuinely due and no claim is still open.
 const releaseHeldPayout = async (serviceId) => {
   const service = await Services.findById(serviceId);
   if (!service) return { released: false, reason: "service-not-found" };
 
-  // The payout is only due once the partner has delivered.
-  if (service.partner_status !== "delivered") {
-    return { released: false, reason: "not-delivered" };
-  }
-
   const transaction = await Transaction.findOne({ serviceId, active: true });
   if (!transaction || transaction.paymentStatus !== "Completed") {
     return { released: false, reason: "no-completed-transaction" };
+  }
+
+  // Due once delivered, or once a claim decision settled this payment.
+  if (service.partner_status !== "delivered" && !transaction.claimSettled) {
+    return { released: false, reason: "not-delivered" };
   }
   // Already paid out.
   if (transaction.isFinish) {
@@ -1801,67 +1792,78 @@ const releaseHeldPayout = async (serviceId) => {
     return { released: false, reason: "recipient-not-found" };
   }
 
+  // The job itself is finished only when the partner delivered; a claim settlement
+  // must not push an unfinished job to "completed".
+  const jobFinished = ["delivered", "delivery-confirmed"].includes(service.partner_status);
+  const completeService = async () => {
+    if (jobFinished && service.status !== "completed") {
+      service.status = "completed";
+      await service.save();
+    }
+  };
+
   const amount = Number(transaction.partnerAmount);
 
   // Fully consumed by penalties: nothing to send, just close it out.
   if (!(amount > 0)) {
     transaction.isFinish = true;
     await transaction.save();
-    if (service.status !== "completed") {
-      service.status = "completed";
-      await service.save();
-    }
+    await completeService();
     return { released: true, amount: 0, reason: "nothing-to-pay" };
   }
 
-  const bankAccount = await StripeAccount.findOne({ user: transaction.receiveUser });
-  if (!bankAccount?.stripeAccountId || !bankAccount?.externalAccountId) {
-    throw new ApiError(400, "Invalid bank account data provided!");
-  }
+  const { recovered, payable } = payoutAfterDebt(receivedUser, amount);
+  let bankAccount = null;
 
-  const stripeAccount = await stripe.accounts.retrieve(bankAccount.stripeAccountId);
-  if (!stripeAccount) {
-    throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Not Found.");
-  }
-  if (stripeAccount.capabilities?.transfers !== "active") {
-    throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Unverified");
-  }
-  const externalAccount = stripeAccount.external_accounts?.data?.find(
-    (acc) => acc.id === bankAccount.externalAccountId
-  );
-  if (!externalAccount) {
-    throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Not Found.");
-  }
+  if (payable > 0) {
+    bankAccount = await StripeAccount.findOne({ user: transaction.receiveUser });
+    if (!bankAccount?.stripeAccountId || !bankAccount?.externalAccountId) {
+      throw new ApiError(400, "Invalid bank account data provided!");
+    }
 
-  // Convert USD to MXN for the payout, same as the delivery-confirmation flow
-  const { pesoCost } = await VariableCount.convertDollarToPeso(amount);
-  const units = Math.round(pesoCost * 100);
-  // Idempotency keys: a release triggered twice (claim decision + account connect) pays once
-  await stripe.transfers.create(
-    { amount: units, currency: "mxn", destination: bankAccount.stripeAccountId },
-    { idempotencyKey: `held-transfer-${transaction._id}-${units}` }
-  );
-  await stripe.payouts.create(
-    { amount: units, currency: "mxn" },
-    { stripeAccount: bankAccount.stripeAccountId, idempotencyKey: `held-payout-${transaction._id}-${units}` }
-  );
+    const stripeAccount = await stripe.accounts.retrieve(bankAccount.stripeAccountId);
+    if (!stripeAccount) {
+      throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Not Found.");
+    }
+    if (stripeAccount.capabilities?.transfers !== "active") {
+      throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Unverified");
+    }
+    const externalAccount = stripeAccount.external_accounts?.data?.find(
+      (acc) => acc.id === bankAccount.externalAccountId
+    );
+    if (!externalAccount) {
+      throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Not Found.");
+    }
+
+    // Idempotency keys: a release triggered twice (claim decision + account connect) pays once
+    await sendPayout({
+      amountUsd: payable,
+      destination: bankAccount.stripeAccountId,
+      keyPrefix: "held",
+      transactionId: transaction._id,
+    });
+  }
 
   transaction.isFinish = true;
   await transaction.save();
+  await settleClaimDebt(receivedUser, recovered);
 
+  // The wallet shows the net entitlement (debt already reduced it when it was created)
   receivedUser.wallet = (receivedUser.wallet || 0) + amount;
   await receivedUser.save();
 
-  if (service.status !== "completed") {
-    service.status = "completed";
-    await service.save();
-  }
+  await completeService();
 
+  const last4 = bankAccount?.stripeAccountId ? bankAccount.stripeAccountId.slice(-4) : null;
   await NotificationService.sendNotification({
     title: { eng: "Payment Received", span: "Pago Recibido" },
     message: {
-      eng: `Your held payment has been released. Funds have been transferred to your bank account ending in ${bankAccount.stripeAccountId.slice(-4)}.`,
-      span: `Tu pago retenido ha sido liberado. Los fondos han sido transferidos a tu cuenta bancaria que termina en ${bankAccount.stripeAccountId.slice(-4)}.`,
+      eng: payable > 0
+        ? `Your payment has been released after the claim review. ${payable.toFixed(2)} USD was transferred to your bank account ending in ${last4}.${recovered > 0 ? ` ${recovered.toFixed(2)} USD was kept to cover an earlier claim deduction.` : ""}`
+        : `Your payment was kept to cover an earlier claim deduction of ${recovered.toFixed(2)} USD.`,
+      span: payable > 0
+        ? `Tu pago ha sido liberado tras la revisión del reclamo. Se transfirieron ${payable.toFixed(2)} USD a tu cuenta bancaria que termina en ${last4}.${recovered > 0 ? ` Se retuvieron ${recovered.toFixed(2)} USD para cubrir una deducción anterior por reclamo.` : ""}`
+        : `Tu pago se retuvo para cubrir una deducción anterior por reclamo de ${recovered.toFixed(2)} USD.`,
     },
     user: receivedUser._id,
     userType: transaction.receiveUserType,
@@ -1869,7 +1871,7 @@ const releaseHeldPayout = async (serviceId) => {
     getId: String(serviceId),
   });
 
-  return { released: true, amount };
+  return { released: true, amount: payable, recovered };
 };
 
 // Payouts held because the receiver had no valid Stripe account are released
@@ -1912,6 +1914,7 @@ const ServicesService = {
   uploadStatusImage,
   releaseHeldPayout,
   releaseHeldPayoutsForUser,
+  updateServicesStatus,
 };
 
 module.exports = { ServicesService };

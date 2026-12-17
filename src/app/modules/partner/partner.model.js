@@ -164,6 +164,11 @@ const PartnerSchema = new Schema(
       type: Number,
       default: 0,
     },
+    // Claim deductions taken after a payout was already sent; recovered from the next payouts
+    claimDebt: {
+      type: Number,
+      default: 0,
+    },
     current_trip_user: {
       type: Schema.Types.ObjectId,
       ref: "User",

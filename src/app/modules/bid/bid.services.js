@@ -906,11 +906,22 @@ const resolveAdminClaim = async (req) => {
   // released right away. REFUND / PENALTY move money through "Execute decision",
   // which releases the (possibly reduced) payout itself — so skip them here.
   if (resolutionType === "NO_ACTION" || resolutionType === "DISMISSED") {
+    let released = null;
     try {
-      await ServicesService.releaseHeldPayout(claim.serviceId);
+      // Resolution settles the payment: the receiver is paid now, not at delivery
+      await Transaction.updateOne(
+        { serviceId: claim.serviceId, active: true, paymentStatus: "Completed" },
+        { $set: { claimSettled: true } },
+      );
+      released = await ServicesService.releaseHeldPayout(claim.serviceId);
     } catch (err) {
+      released = { released: false, reason: err.message };
       console.error("Failed to release held payout after resolution:", err.message);
     }
+    await FileClaim.updateOne(
+      { _id: claim._id },
+      { $set: { "finalDecision.payoutStatus": released?.released ? "released" : `held: ${released?.reason}` } },
+    );
   }
 
   // Record traceability log for claim resolution
@@ -1393,6 +1404,8 @@ const executeClaimDecision = async (req) => {
         : await User.findById(transaction.receiveUser);
     if (settlement.deductionUsd > 0 && payoutAlreadySent && receiver) {
       receiver.wallet = round2((receiver.wallet || 0) - settlement.deductionUsd);
+      // Already paid out: recovered from the receiver's next payouts
+      receiver.claimDebt = round2((receiver.claimDebt || 0) + settlement.deductionUsd);
       await receiver.save();
     }
 
@@ -1464,7 +1477,9 @@ const executeClaimDecision = async (req) => {
     }
     if (receiver && settlement.deductionUsd > 0) {
       const d = `${settlement.deductionUsd.toFixed(2)} USD`;
-      const from = payoutAlreadySent ? { eng: "wallet", span: "billetera" } : { eng: "payout", span: "pago" };
+      const from = payoutAlreadySent
+        ? { eng: "wallet (it will be recovered from your next payout)", span: "billetera (se recuperará de tu próximo pago)" }
+        : { eng: "payout", span: "pago" };
       const message =
         decision.resolutionType === "REFUND"
           ? {
@@ -1504,6 +1519,8 @@ const executeClaimDecision = async (req) => {
 
     // 6. Release whatever is left of the receiver's payout. If they have no valid
     //    Stripe account yet it stays held and is released when they connect one.
+    // The decision settles this payment: the remainder is due now, not at delivery
+    await Transaction.updateOne({ _id: transaction._id }, { $set: { claimSettled: true } });
     let payoutReleased = null;
     try {
       payoutReleased = await ServicesService.releaseHeldPayout(claim.serviceId);
@@ -1511,6 +1528,10 @@ const executeClaimDecision = async (req) => {
       payoutReleased = { released: false, reason: err.message };
       console.error("Failed to release held payout after decision:", err.message);
     }
+    await FileClaim.updateOne(
+      { _id: claimId },
+      { $set: { "finalDecision.payoutStatus": payoutReleased?.released ? "released" : `held: ${payoutReleased?.reason}` } },
+    );
 
     return {
       claimId,

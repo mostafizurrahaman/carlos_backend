@@ -69,6 +69,12 @@ const transactionSchema = new Schema({
     type: Boolean,
     default: true
   },
+  // A claim decision settled this payment: the receiver's payout is due now,
+  // without waiting for the delivery confirmation
+  claimSettled: {
+    type: Boolean,
+    default: false,
+  },
   paymentDetails: {
     email: {
       type: String,

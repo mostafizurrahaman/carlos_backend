@@ -68,6 +68,11 @@ const UserSchema = new Schema(
       type: Number,
       default: 0,
     },
+    // Claim deductions taken after a payout was already sent; recovered from the next payouts
+    claimDebt: {
+      type: Number,
+      default: 0,
+    },
     bank_holder_name:{
       type: String,
       default: null,
