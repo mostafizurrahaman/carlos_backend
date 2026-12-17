@@ -274,6 +274,12 @@ router
     BidController.getClaimSettlementPreview,
   )
   .post(
+    "/release-claim-payout",
+    auth(ENUM_USER_ROLE.ADMIN, ENUM_USER_ROLE.SUPER_ADMIN),
+    checkAdminAccess(ENUM_ADMIN_ACCESS.ACC_TO_SUPPORT_EDIT),
+    BidController.releaseClaimPayout,
+  )
+  .post(
     "/execute-claim-decision",
     auth(ENUM_USER_ROLE.ADMIN, ENUM_USER_ROLE.SUPER_ADMIN),
     checkAdminAccess(ENUM_ADMIN_ACCESS.ACC_TO_SUPPORT_EDIT),

@@ -188,6 +188,16 @@ const getAllFileClaims = catchAsync(async (req, res) => {
   });
 });
 
+const releaseClaimPayout = catchAsync(async (req, res) => {
+  const result = await BidService.releaseClaimPayout(req);
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: result.released ? "Payout released" : "Payout not released",
+    data: result,
+  });
+});
+
 const getClaimSettlementPreview = catchAsync(async (req, res) => {
   const result = await BidService.getClaimSettlementPreview(req);
   sendResponse(res, {
@@ -240,6 +250,7 @@ const BidController = {
   getMyFileClaims,
   executeClaimDecision,
   getClaimSettlementPreview,
+  releaseClaimPayout,
 };
 
 module.exports = { BidController };

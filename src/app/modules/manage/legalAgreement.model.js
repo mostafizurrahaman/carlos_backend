@@ -105,6 +105,7 @@ const systemTraceabilityLogSchema = new Schema(
         "CLAIM_CONTESTED",
         "CLAIM_STATUS_CHANGED",
         "CLAIM_DECISION_EXECUTED",
+        "CLAIM_PAYOUT_RELEASED",
         "SERVICE_CANCELLED",
         "SERVICE_RESUMED",
       ],

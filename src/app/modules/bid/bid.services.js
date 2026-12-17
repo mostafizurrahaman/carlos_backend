@@ -1571,6 +1571,55 @@ const executeClaimDecision = async (req) => {
   }
 };
 
+// Admin pays the receiver's remaining payment of a claim that is already decided:
+// claims executed before payouts were released at settlement, or a payout that was
+// held (e.g. no Stripe account then). Safe to press twice: an already-paid payout is a no-op.
+const releaseClaimPayout = async (req) => {
+  const { claimId } = req.body;
+  const { userId, emailAuth } = req.user;
+  if (!claimId || !mongoose.isValidObjectId(claimId)) {
+    throw new ApiError(400, "Valid claimId is required");
+  }
+  const claim = await FileClaim.findById(claimId);
+  if (!claim) throw new ApiError(404, "Claim not found");
+
+  const decision = claim.finalDecision || {};
+  if (!["resolved", "rejected"].includes(claim.status) || !decision.resolutionType) {
+    throw new ApiError(400, "Resolve the claim before releasing its payout");
+  }
+  if (["REFUND", "PENALTY_APPLIED"].includes(decision.resolutionType) && !decision.executed) {
+    throw new ApiError(400, "Execute the decision first; its refund must go out before the payout");
+  }
+
+  await Transaction.updateOne(
+    { serviceId: claim.serviceId, active: true, paymentStatus: "Completed" },
+    { $set: { claimSettled: true } },
+  );
+  let result;
+  try {
+    result = await ServicesService.releaseHeldPayout(claim.serviceId);
+  } catch (err) {
+    result = { released: false, reason: err.message };
+  }
+  const settled = result.released || ["already-paid", "nothing-to-pay"].includes(result.reason);
+  await FileClaim.updateOne(
+    { _id: claim._id },
+    { $set: { "finalDecision.payoutStatus": settled ? "released" : `held: ${result.reason}` } },
+  );
+
+  await recordTraceability({
+    req,
+    actorId: userId,
+    actorRole: "Admin",
+    actorEmail: emailAuth,
+    actionType: "CLAIM_PAYOUT_RELEASED",
+    targetEntity: "FileClaim",
+    targetId: claim._id,
+    metaData: { result },
+  });
+  return result;
+};
+
 // Dashboard preview of a decision before it is recorded: the reasons for this
 // kind of claim and the exact refund / payout / commission split.
 const getClaimSettlementPreview = async (req) => {
@@ -1733,6 +1782,7 @@ const BidService = {
   getServiceOffers,
   executeClaimDecision,
   getClaimSettlementPreview,
+  releaseClaimPayout,
 };
 
 module.exports = { BidService };
