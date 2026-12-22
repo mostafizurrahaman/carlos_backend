@@ -46,6 +46,11 @@ const sendNotificationOnesignal = async (playerIds, title, message, types, getId
     contents: { en: message.eng },
     headings: { en: title.eng },
     include_player_ids: playerIds,
+    // High priority so Android wakes the device (lock screen / app minimized / Doze),
+    // shows the heads-up banner and plays the default sound; public so the text shows on the lock screen.
+    priority: 10,
+    android_visibility: 1,
+    ios_sound: "default",
     data: {
       route: router,
       getId: getId ? String(getId) : "",
