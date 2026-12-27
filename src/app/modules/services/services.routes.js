@@ -3,6 +3,7 @@ const { ServicesController } = require("./services.controller");
 const auth = require("../../middlewares/auth");
 const { ENUM_USER_ROLE } = require("../../../utils/enums");
 const { uploadFile } = require("../../middlewares/fileUploader");
+const { checkServiceAccess, SERVICE_PARTY } = require("../../middlewares/checkServiceAccess");
 const { BidController } = require("../bid/bid.controller");
 
 const router = express.Router();
@@ -17,6 +18,7 @@ router
   .patch(
     "/update/:serviceId",
     auth(ENUM_USER_ROLE.USER),
+    checkServiceAccess(SERVICE_PARTY.OWNER),
     uploadFile(),
     ServicesController.updatePostDB
   )
@@ -41,11 +43,13 @@ router
   .delete(
     "/delete/:serviceId",
     auth(ENUM_USER_ROLE.USER, ENUM_USER_ROLE.ADMIN),
+    checkServiceAccess(SERVICE_PARTY.OWNER),
     ServicesController.deletePostDB
   )
   .patch(
     "/conform_partner",
     auth(ENUM_USER_ROLE.USER, ENUM_USER_ROLE.ADMIN),
+    checkServiceAccess(SERVICE_PARTY.OWNER),
     ServicesController.conformPartner
   )
   .get(
@@ -56,6 +60,7 @@ router
   .patch(
     "/rescheduled/:serviceId",
     auth(ENUM_USER_ROLE.USER, ENUM_USER_ROLE.ADMIN),
+    checkServiceAccess(SERVICE_PARTY.OWNER),
     ServicesController.rescheduledPostUser
   )
   .get(
@@ -66,26 +71,31 @@ router
   .patch(
     "/rescheduled_partner",
     auth(ENUM_USER_ROLE.PARTNER),
+    checkServiceAccess(SERVICE_PARTY.PARTNER),
     ServicesController.rescheduledAction
   )
   .patch(
     "/update-status-users",
     auth(ENUM_USER_ROLE.USER),
+    checkServiceAccess(SERVICE_PARTY.OWNER),
     ServicesController.updateServicesStatusUser
   )
   .patch(
     "/update-status-partner",
     auth(ENUM_USER_ROLE.PARTNER),
+    checkServiceAccess(SERVICE_PARTY.PARTNER),
     ServicesController.updateServicesStatusPartner
   )
   .patch(
     "/update-move-users",
     auth(ENUM_USER_ROLE.USER, ENUM_USER_ROLE.USER),
+    checkServiceAccess(SERVICE_PARTY.OWNER),
     ServicesController.updateSellServicesStatusUser
   )
   .patch(
     "/update-move-partner",
     auth(ENUM_USER_ROLE.PARTNER, ENUM_USER_ROLE.USER),
+    checkServiceAccess(SERVICE_PARTY.OWNER, SERVICE_PARTY.PARTNER),
     ServicesController.updateSellServicesStatusPartner
   )
   .get(
@@ -95,6 +105,7 @@ router
   )
   .post("/review",
     auth(ENUM_USER_ROLE.USER, ENUM_USER_ROLE.PARTNER),
+    checkServiceAccess(SERVICE_PARTY.OWNER, SERVICE_PARTY.PARTNER),
     BidController.postReviewMove)
   .get(
     "/review-partner",

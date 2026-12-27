@@ -6,6 +6,7 @@ const Partner = require("../partner/partner.model");
 const User = require("../user/user.model");
 const Conversation = require("./conversation.model");
 const Message = require("./message.model");
+const { canAccessServiceChat } = require("./message.access");
 
 
 // ===== Sensitive info sanitizer helper =====
@@ -202,6 +203,13 @@ const handleMessageData = async (receiverId, role, socket, io, onlineUsers) => {
             types: "service",
             serviceId: serviceId,
         });
+
+        // receiverId is the writer: only people of this conversation (or an admin) may write in it
+        const canWrite = await canAccessServiceChat({ userId: receiverId, role, conversation, serviceId });
+        if (!canWrite) {
+            socket.emit('error', { message: 'You do not have access to this conversation.' });
+            return;
+        }
 
         // =====
         let userRoleType = null;

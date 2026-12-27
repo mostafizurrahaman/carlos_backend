@@ -27,7 +27,11 @@ router
   //====================
   // Bank Transfer Payment ------------
   //====================
-  .post("/stripe_bank/create", PaymentController.createAndUpdateConnectedAccount)
+  .post("/stripe_bank/create",
+    auth(ENUM_USER_ROLE.USER, ENUM_USER_ROLE.PARTNER),
+    PaymentController.createAndUpdateConnectedAccount)
+  // Opened by the browser coming back from Stripe; checked by the signed "state"
+  .get("/stripe_bank/refresh", PaymentController.refreshStripeOnboarding)
   .get("/stripe_bank/success", PaymentController.saveStripeAccount)
   .get("/stripe_bank/success/update", PaymentController.updateStripeAccount)
 

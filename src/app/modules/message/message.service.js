@@ -7,6 +7,8 @@ const Partner = require("../partner/partner.model");
 const Admin = require("../admin/admin.model");
 const Services = require("../services/services.model");
 
+const { isAdmin, isParticipant, canAccessServiceChat } = require("./message.access");
+
 const getMessages = async (req) => {
   const { senderId, receiverId, page = 1, limit = 20 } = req.query;
 
@@ -35,6 +37,9 @@ const getMessages = async (req) => {
         conversation: null,
         message: "No conversation found between participants.",
       };
+    }
+    if (!isAdmin(req.user.role) && !isParticipant(conversation, userId)) {
+      throw new ApiError(httpStatus.FORBIDDEN, "You do not have access to this conversation.");
     }
 //  -------------
     const findParticipant = async (id) => {
@@ -77,6 +82,7 @@ const getMessages = async (req) => {
       },
     };
   } catch (error) {
+    if (error instanceof ApiError) throw error;
     console.error("Error fetching messages:", error.message);
     throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, "An error occurred while fetching messages.");
   }
@@ -110,6 +116,9 @@ const getMessagesServices = async (req) => {
         conversation: null,
         message: "No conversation found between participants.",
       };
+    }
+    if (!(await canAccessServiceChat({ userId, role: req.user.role, conversation, serviceId }))) {
+      throw new ApiError(httpStatus.FORBIDDEN, "You do not have access to this conversation.");
     }
     // -------------
     const findParticipant = async (id) => {
@@ -155,6 +164,7 @@ const getMessagesServices = async (req) => {
       },
     };
   } catch (error) {
+    if (error instanceof ApiError) throw error;
     console.error("Error fetching messages:", error.message);
     throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, "An error occurred while fetching messages.");
   }

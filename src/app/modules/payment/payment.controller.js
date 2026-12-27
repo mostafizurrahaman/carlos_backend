@@ -153,15 +153,19 @@ const saveStripeAccount = catchAsync(async (req, res) => {
   
   // Redirect back to the Flutter app using a custom deep link scheme
   // You need to replace 'xmoveit://' with your actual app scheme
-  const deepLink = `xmoveit://stripe/success?accountId=${result?.stripeAccountId || req.query.accountId}`;
+  const deepLink = `xmoveit://stripe/success?accountId=${result?.stripeAccountId || ""}`;
   res.redirect(deepLink);
+})
+
+const refreshStripeOnboarding = catchAsync(async (req, res) => {
+  res.redirect(await PaymentService.refreshStripeOnboarding(req));
 })
 
 const updateStripeAccount = catchAsync(async (req, res) => {
   const result = await PaymentService.updateStripeAccount(req, res);
   
   // Redirect back to the Flutter app using a custom deep link scheme
-  const deepLink = `xmoveit://stripe/update-success?accountId=${result?.stripeAccountId || req.query.accountId}`;
+  const deepLink = `xmoveit://stripe/update-success?accountId=${result?.stripeAccountId || ""}`;
   res.redirect(deepLink);
 })
 
@@ -177,6 +181,7 @@ const PaymentController = {
   paymentHistory,
   withdrawRequest,
   saveStripeAccount,
+  refreshStripeOnboarding,
   updateStripeAccount, 
 };
 

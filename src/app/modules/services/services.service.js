@@ -323,11 +323,22 @@ const createPostDB = async (req) => {
   }
 };
 
+// Only these can be edited; status, payment, bid and partner fields change through their own flows
+const EDITABLE_POST_FIELDS = [
+  "service", "category", "scheduleDate", "scheduleTime", "numberOfItems", "weightMTS", "weightKG",
+  "description", "deadlineDate", "deadlineTime", "isLoaderNeeded", "loadFloorNo", "isUnloaderNeeded",
+  "unloadFloorNo", "loadingAddress", "unloadingAddress", "startDate", "endDate", "doYouForWaste",
+  "minPrice", "price", "distance",
+];
+
 const updatePostDB = async (req) => {
   const { serviceId } = req.params;
   try {
-    const { image } = req.files;
-    const updateData = req.body;
+    const { image } = req.files || {};
+    const updateData = Object.fromEntries(
+      EDITABLE_POST_FIELDS.filter((field) => req.body[field] !== undefined)
+        .map((field) => [field, req.body[field]])
+    );
     const existingService = await Services.findById(serviceId);
     if (!existingService) {
       throw new ApiError(404, "Service not found");
@@ -433,7 +444,15 @@ const deletePostDB = async (req) => {
   if (!service) {
     throw new ApiError(404, "Service not found");
   }
-  const result = await Services.findByIdAndDelete(serviceId);
+  // Once paid, the job is tied to a payment, payout and possible claim: only an admin may remove it
+  const isAdmin = [ENUM_USER_ROLE.ADMIN, ENUM_USER_ROLE.SUPER_ADMIN].includes(req.user.role);
+  const result = await Services.findOneAndDelete({
+    _id: serviceId,
+    ...(isAdmin ? {} : { paymentStatus: { $ne: "paid" } }),
+  });
+  if (!result) {
+    throw new ApiError(httpStatus.CONFLICT, "A paid service cannot be deleted. Please contact support.");
+  }
   return result._id;
 };
 

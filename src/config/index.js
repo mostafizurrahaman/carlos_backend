@@ -25,6 +25,8 @@ const config = {
   database_url: process.env.MONGO_URL,
   database_password: process.env.DB_PASSWORD,
   session_secret_key: process.env.SESSION_SECRET, 
+  // true only while app versions without a socket token are still in use
+  socket_allow_legacy: process.env.SOCKET_ALLOW_LEGACY === "true",
   jwt: {
     secret: process.env.JWT_SECRET,
     refresh_secret: process.env.JWT_REFRESH_SECRET,

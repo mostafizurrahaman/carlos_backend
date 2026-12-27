@@ -18,6 +18,7 @@ const { NotificationService } = require("../notification/notification.service");
 const { calculateCategoryMarkup, getUserFacingPrice } = require("../../../helpers/calculateCategoryMarkup");
 const { getStripeRefundUnits } = require("../../../helpers/stripeRefundAmount");
 const { default: mongoose } = require("mongoose");
+const { jwtHelpers } = require("../../../helpers/jwtHelpers");
 
 const DOMAIN_URL = process.env.RESET_PASS_UI_LINK;
 
@@ -481,71 +482,78 @@ const stripeRefundPayment = async (req, res) => {
 };
 
 //Create Connect account ===================== 
-const createAndUpdateConnectedAccount = async (req, res) => {
+// Stripe sends the browser back without a login token, so the return links carry a signed
+// "state" that says whose account this is. Its own secret keeps it from working as a login token.
+const stripeStateSecret = () => `${config.jwt.secret}:stripe-bank`;
+
+const createStripeState = ({ userId, role, accountId }) =>
+  jwtHelpers.createToken({ userId, role, accountId }, stripeStateSecret(), "1d");
+
+const readStripeState = (req) => {
   try {
-    const { userId, role, accountId } = req.query;
-
-    console.log("rtr", userId, role)
-
-    if (!userId || !role) {
-      throw new ApiError(400, "UserId and role not found!");
-    }
-
-    let existingUser;
-    if (role === "USER") {
-      existingUser = await User.findById(userId);
-    } else if (role === "PARTNER") {
-      existingUser = await Partner.findById(userId);
-    }
-    if (!existingUser) {
-      throw new ApiError(httpStatus.NOT_FOUND, `${role} not found.`);
-    }
-
-    let accountLink;
-
-    if (!accountId) {
-      const account = await stripe.accounts.create({
-        type: "express",
-        country: "MX",
-        // dob: { day: 1, month: 1, year: 1990 },
-        email: existingUser?.email,
-        capabilities: {
-          transfers: { requested: true },
-          card_payments: { requested: true },
-        },
-      });
-
-      accountLink = await stripe.accountLinks.create({
-        account: account.id,
-        refresh_url: `${DOMAIN_URL}/payment/stripe_bank/create?userId=${userId}&role=${role}`,
-        return_url: `${DOMAIN_URL}/payment/stripe_bank/success?userId=${userId}&role=${role}&accountId=${account.id}`,
-        type: "account_onboarding",
-
-      });
-    } else {
-      accountLink = await stripe.accountLinks.create({
-        account: accountId,
-        refresh_url: `${DOMAIN_URL}/payment/stripe_bank/create?userId=${userId}&role=${role}&accountId=${accountId}`,
-        return_url: `${DOMAIN_URL}/payment/stripe_bank/success/update?userId=${userId}&role=${role}&accountId=${accountId}`,
-        type: "account_onboarding",
-      });
-    }
-
-    return { url: accountLink.url };
-
+    const { userId, role, accountId } = jwtHelpers.verifyToken(req.query.state, stripeStateSecret());
+    return { userId, role, accountId };
   } catch (error) {
-    console.error("Stripe Error:", error);
+    throw new ApiError(httpStatus.FORBIDDEN, "This link is invalid or has expired. Please start again from the app.");
+  }
+};
+
+const createOnboardingLink = async ({ userId, role, accountId, isUpdate }) => {
+  const state = createStripeState({ userId, role, accountId });
+  const accountLink = await stripe.accountLinks.create({
+    account: accountId,
+    refresh_url: `${DOMAIN_URL}/payment/stripe_bank/refresh?state=${state}`,
+    return_url: `${DOMAIN_URL}/payment/stripe_bank/success${isUpdate ? "/update" : ""}?state=${state}`,
+    type: "account_onboarding",
+  });
+  return accountLink.url;
+};
+
+// The user comes from the login token; userId/role in the query are ignored
+const createAndUpdateConnectedAccount = async (req) => {
+  const { userId, role } = req.user;
+  const { accountId } = req.query;
+
+  const Profile = role === ENUM_USER_ROLE.PARTNER ? Partner : User;
+  const existingUser = await Profile.findById(userId);
+  if (!existingUser) {
+    throw new ApiError(httpStatus.NOT_FOUND, `${role} not found.`);
+  }
+  if (accountId && !(await StripeAccount.exists({ user: userId, stripeAccountId: String(accountId) }))) {
+    throw new ApiError(httpStatus.FORBIDDEN, "This bank account does not belong to you.");
+  }
+
+  try {
+    if (accountId) {
+      return { url: await createOnboardingLink({ userId, role, accountId, isUpdate: true }) };
+    }
+
+    const account = await stripe.accounts.create({
+      type: "express",
+      country: "MX",
+      email: existingUser?.email,
+      capabilities: {
+        transfers: { requested: true },
+        card_payments: { requested: true },
+      },
+    });
+    return { url: await createOnboardingLink({ userId, role, accountId: account.id }) };
+  } catch (error) {
+    console.error("Stripe Error:", error.message);
     throw new ApiError(error.statusCode || 500, error.message || "Internal Server Error");
   }
 };
 
-const saveStripeAccount = async (req, res) => {
-  try {
-    const { userId, role, accountId } = req.query;
+// Stripe opens this when an onboarding link expired: continue with a fresh one
+const refreshStripeOnboarding = async (req) => {
+  const { userId, role, accountId } = readStripeState(req);
+  const isUpdate = !!(await StripeAccount.exists({ user: userId, stripeAccountId: accountId }));
+  return createOnboardingLink({ userId, role, accountId, isUpdate });
+};
 
-    if (!userId || !role || !accountId) {
-      return res.status(400).json({ message: "Missing query parameters" });
-    }
+const saveStripeAccount = async (req) => {
+  const { userId, role, accountId } = readStripeState(req);
+  try {
 
     let user;
     let userType;
@@ -556,23 +564,20 @@ const saveStripeAccount = async (req, res) => {
       userType = "Partner";
       user = await Partner.findById(userId);
     }
-    if (!user) return res.status(404).json({ message: `${role} not found.` });
+    if (!user) throw new ApiError(httpStatus.NOT_FOUND, `${role} not found.`);
 
     const account = await stripe.accounts.retrieve(accountId);
-    console.log("account", account)
 
     if (!account.details_submitted) {
-      return res.status(400).json({ message: "Onboarding not completed" });
+      throw new ApiError(400, "Onboarding not completed");
     }
 
     const individual = account?.individual;
     const bank_info = account.external_accounts?.data[0] || {};
     const business_name = `${individual?.first_name} ${individual?.last_name}`
 
-    console.log("=======", bank_info)
-    console.log("account", account.individual)
 
-    const newStripeAccount = StripeAccount({
+    const accountData = {
       name: user?.name || "Unknown",
       email: user?.email,
       user: userId,
@@ -591,9 +596,14 @@ const saveStripeAccount = async (req, res) => {
         business_name: business_name || user.name,
         website: bank_info?.url || "www.example.com",
       },
-    });
+    };
 
-    newStripeAccount.save()
+    // Opening the return link twice must not store the account twice
+    const newStripeAccount = await StripeAccount.findOneAndUpdate(
+      { user: userId, stripeAccountId: accountId },
+      { $set: accountData },
+      { new: true, upsert: true }
+    );
 
     if (role === "USER") {
       await User.findByIdAndUpdate(
@@ -628,18 +638,14 @@ const saveStripeAccount = async (req, res) => {
 
     return newStripeAccount;
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Server error", error: err.message });
+    console.error("Stripe account error:", err.message);
+    throw err instanceof ApiError ? err : new ApiError(500, "Server error");
   }
 };
 
-const updateStripeAccount = async (req, res) => {
+const updateStripeAccount = async (req) => {
+  const { userId, role, accountId } = readStripeState(req);
   try {
-    const { userId, role, accountId } = req.query;
-
-    if (!userId || !role || !accountId) {
-      throw new ApiError(400, "Missing query parameters")
-    }
 
     let user;
     if (role === "USER") {
@@ -652,7 +658,6 @@ const updateStripeAccount = async (req, res) => {
 
     const account = await stripe.accounts.retrieve(accountId);
 
-    console.log("========", account)
 
     if (!account?.individual) throw new ApiError(400, 'Stripe account not found.')
 
@@ -715,8 +720,8 @@ const updateStripeAccount = async (req, res) => {
 
     return newStripeAccount;
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Server error", error: err.message });
+    console.error("Stripe account error:", err.message);
+    throw err instanceof ApiError ? err : new ApiError(500, "Server error");
   }
 };
 
@@ -774,6 +779,7 @@ const TransferBalance = async ({ bankAccount, amount }) => {
 //Bank Transfer Payment ------------
 const PaymentService = {
   createAndUpdateConnectedAccount,
+  refreshStripeOnboarding,
   createCheckoutSessionStripe,
   paymentStatusCancel,
   stripeCheckAndUpdateStatusSuccess,

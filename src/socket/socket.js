@@ -7,6 +7,9 @@ const Admin = require('../app/modules/admin/admin.model');
 const { LogAdmin } = require('../app/modules/logs-dashboard/logsdashboard.model');
 
 
+const { socketAuth, isAdminRole } = require('./socketAuth');
+
+const ADMIN_ROOM = 'admins';
 const onlineUsers = new Set();
 
 const socket = async (io) => { 
@@ -35,16 +38,17 @@ const socket = async (io) => {
       );
       
  
-      io.emit(ENUM_SOCKET_EVENT.ACTIVE_ADMIN, activeAdminsWithTasks);
+      // Admin profiles are for the dashboard only
+      io.to(ADMIN_ROOM).emit(ENUM_SOCKET_EVENT.ACTIVE_ADMIN, activeAdminsWithTasks);
     } catch (error) {
       console.error('Error fetching active admins or their completed tasks:', error.message);
     }
   };
 
+  io.use(socketAuth);
+
   io.on(ENUM_SOCKET_EVENT.CONNECT, async (socket) => {
-    const currentUserId = socket.handshake.query.id;
-    const role = socket.handshake.query.role;
-    console.log("=====", socket.handshake.query, currentUserId, role)
+    const { userId: currentUserId, role } = socket.data.user;
 
     if (!ENUM_USER_ROLE[role]) {
       console.error('Invalid role provided:', role);
@@ -56,7 +60,21 @@ const socket = async (io) => {
       return;
     }
     
+    // A rejected handler would reach "unhandledRejection" and stop the whole server
+    const listen = socket.on.bind(socket);
+    socket.on = (event, handler) =>
+      listen(event, async (...args) => {
+        try {
+          await handler(...args);
+        } catch (error) {
+          console.error(`Socket error (${event}):`, error.message);
+          socket.emit('error', { message: 'Something went wrong.' });
+        }
+      });
+
     socket.join(currentUserId);
+    if (isAdminRole(role)) socket.join(ADMIN_ROOM);
+    if (socket.data.observe) socket.join(socket.data.observe);
     // Add the user to the online users set
     onlineUsers.add(currentUserId);
     console.log('A user connected', currentUserId);
