@@ -22,6 +22,43 @@ const sanitizeSensitiveInfo = (text) => {
 };
 // ============================================
 
+const WRITER_LABEL = {
+    USER: { eng: "User", span: "Usuario" },
+    PARTNER: { eng: "Partner", span: "Socio" },
+    ADMIN: { eng: "Admin", span: "Administrador" },
+};
+
+/**
+ * Every message is pushed. The in-app list only gets an entry for a new conversation
+ * or a message from an admin, so a long chat does not fill it.
+ */
+const notifyChatReceiver = async ({ receiver, receiverType, writer, writerRole, isNewConversation, serviceId }) => {
+    if (!receiverType) return;
+
+    const fromAdmin = writerRole === ENUM_USER_ROLE.ADMIN;
+    const label = WRITER_LABEL[writerRole] || WRITER_LABEL.USER;
+    const payload = {
+        title: {
+            eng: `New Message from ${label.eng}`,
+            span: `Nuevo Mensaje de ${label.span}`,
+        },
+        message: {
+            eng: `You have received a new message from ${label.eng}. Please check the conversation.`,
+            span: `Has recibido un nuevo mensaje de ${label.span}. Por favor, revisa la conversación.`,
+        },
+        userType: receiverType,
+        getId: writer,
+        serviceId,
+        types: "new-message",
+    };
+
+    if (isNewConversation || fromAdmin) {
+        await NotificationService.sendNotification({ ...payload, user: receiver, isAdmin: fromAdmin });
+    } else {
+        await NotificationService.sendPushOnly({ ...payload, users: [receiver] });
+    }
+};
+
 const handleMessageData = async (receiverId, role, socket, io, onlineUsers) => {
     // Get one to one - all conversation messages
     socket.on(ENUM_SOCKET_EVENT.MESSAGE_GETALL, async (data) => {
@@ -86,7 +123,7 @@ const handleMessageData = async (receiverId, role, socket, io, onlineUsers) => {
 
         // =====
         let userRoleType = null;
-        let previousNotification;
+        let isNewConversation = false;
 
         const user = await User.findOne({ _id: senderId });
         if (user) {
@@ -115,21 +152,7 @@ const handleMessageData = async (receiverId, role, socket, io, onlineUsers) => {
                 participants: [senderId, receiverId],
             });
 
-            previousNotification = await NotificationService.sendNotification({
-                title: {
-                    eng: `New Message from ${adminType ? "Admin" : 'User' || "Unknown"}`,
-                    span: `Nuevo Mensaje de ${adminType ? "Admin" : 'User' || "Desconocido"}`
-                },
-                message: {
-                    eng: `You have received a new message from a ${adminType ? "Admin" : 'User' || "user"}. Please check the conversation.`,
-                    span: `Has recibido un nuevo mensaje de un ${adminType ? "Admin" : 'User' || "usuario"}. Por favor, revisa la conversación.`
-                },
-                user: senderId,
-                userType: userRoleType,
-                getId: receiverId,
-                types: 'new-message',
-                isAdmin: adminType,
-            })
+            isNewConversation = true;
         }
 
         const newMessage = new Message({
@@ -143,27 +166,16 @@ const handleMessageData = async (receiverId, role, socket, io, onlineUsers) => {
         conversation.messages.push(newMessage._id);
         await Promise.all([conversation.save(), newMessage.save()]);
 
-        // =====
-        if (!previousNotification && adminType) {
-            await NotificationService.sendNotification({
-                title: {
-                    eng: `New Message from ${adminType ? "Admin" : 'User' || "Unknown"}`,
-                    span: `Nuevo Mensaje de ${adminType ? "Admin" : 'User' || "Desconocido"}`
-                },
-                message: {
-                    eng: `You have received a new message from a ${adminType ? "Admin" : 'User' || "user"}. Please check the conversation.`,
-                    span: `Has recibido un nuevo mensaje de un ${adminType ? "Admin" : 'User' || "usuario"}. Por favor, revisa la conversación.`
-                },
-                user: senderId,
-                userType: userRoleType,
-                getId: receiverId,
-                types: 'new-message',
-                isAdmin: adminType,
-            })
-        }
-        // =====
         await emitMassage(senderId, newMessage, `${ENUM_SOCKET_EVENT.MESSAGE_NEW}/${receiverId}`)
         await emitMassage(receiverId, newMessage, `${ENUM_SOCKET_EVENT.MESSAGE_NEW}/${senderId}`)
+
+        await notifyChatReceiver({
+            receiver: senderId,
+            receiverType: userRoleType,
+            writer: receiverId,
+            writerRole: adminType ? ENUM_USER_ROLE.ADMIN : role,
+            isNewConversation,
+        });
 
     },
     );
@@ -193,7 +205,7 @@ const handleMessageData = async (receiverId, role, socket, io, onlineUsers) => {
 
         // =====
         let userRoleType = null;
-        let previousNotification;
+        let isNewConversation = false;
 
         const user = await User.findOne({ _id: senderId });
         if (user) {
@@ -224,22 +236,7 @@ const handleMessageData = async (receiverId, role, socket, io, onlineUsers) => {
                 participants: [senderId, receiverId],
             });
 
-            previousNotification = await NotificationService.sendNotification({
-                title: {
-                    eng: `New Message from ${userRoleType || "Unknown"}`,
-                    span: `Nuevo Mensaje de ${userRoleType || "Desconocido"}`
-                },
-                message: {
-                    eng: `You have received a new message from a ${userRoleType || "user"}. Please check the conversation.`,
-                    span: `Has recibido un nuevo mensaje de un ${userRoleType || "usuario"}. Por favor, revisa la conversación.`
-                },
-                user: senderId,
-                userType: userRoleType,
-                getId: receiverId,
-                serviceId: serviceId,
-                types: 'new-message',
-                isAdmin: adminType,
-            })
+            isNewConversation = true;
         }
 
         const newMessage = new Message({
@@ -253,28 +250,17 @@ const handleMessageData = async (receiverId, role, socket, io, onlineUsers) => {
         conversation.messages.push(newMessage._id);
         await Promise.all([conversation.save(), newMessage.save()]);
 
-        // =====
-        if (!previousNotification && adminType) {
-            const notification = await NotificationService.sendNotification({
-                title: {
-                    eng: `New Message from ${userRoleType || "Unknown"}`,
-                    span: `Nuevo Mensaje de ${userRoleType || "Desconocido"}`
-                },
-                message: {
-                    eng: `You have received a new message from a ${userRoleType || "user"}. Please check the conversation.`,
-                    span: `Has recibido un nuevo mensaje de un ${userRoleType || "usuario"}. Por favor, revisa la conversación.`
-                },
-                user: senderId,
-                userType: userRoleType,
-                getId: receiverId,
-                types: 'new-message',
-                isAdmin: adminType,
-            })
-            console.log("===", notification)
-        }
-        // =====
         await emitMassage(senderId, newMessage, `${ENUM_SOCKET_EVENT.MESSAGE_NEW_SERVICE}/${serviceId}`)
         await emitMassage(receiverId, newMessage, `${ENUM_SOCKET_EVENT.MESSAGE_NEW_SERVICE}/${serviceId}`)
+
+        await notifyChatReceiver({
+            receiver: senderId,
+            receiverType: userRoleType,
+            writer: receiverId,
+            writerRole: adminType ? ENUM_USER_ROLE.ADMIN : role,
+            isNewConversation,
+            serviceId,
+        });
 
     },
     );

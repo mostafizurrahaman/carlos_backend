@@ -1559,6 +1559,17 @@ const sendNoticeUsers = async (req, res) => {
       }));
 
       await Notification.insertMany(notifications);
+      if (notifications.length) {
+        const { title, message: text, types } = notifications[0];
+        await NotificationService.sendPushOnly({
+          users: users.map((user) => user._id),
+          userType: "User",
+          title,
+          message: text,
+          types,
+          notice: message,
+        });
+      }
     } else {
       if (!userId) {
         throw new ApiError(404, 'User ID is required.');
@@ -1637,6 +1648,17 @@ const sendNoticePartner = async (req, res) => {
       }));
 
       await Notification.insertMany(notifications);
+      if (notifications.length) {
+        const { title, message: text, types } = notifications[0];
+        await NotificationService.sendPushOnly({
+          users: users.map((user) => user._id),
+          userType: "Partner",
+          title,
+          message: text,
+          types,
+          notice: message,
+        });
+      }
     } else {
 
       if (!userId) {

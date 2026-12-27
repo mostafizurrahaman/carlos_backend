@@ -52,8 +52,9 @@ const sendNotificationOnesignal = async (playerIds, title, message, types, getId
 
   const data = {
     app_id: config.onesignal.app_id,
-    contents: { en: message.eng },
-    headings: { en: title.eng },
+    // OneSignal picks the text by the phone's language and falls back to English
+    contents: { en: message.eng, ...(message.span && { es: message.span }) },
+    headings: { en: title.eng, ...(title.span && { es: title.span }) },
     include_player_ids: playerIds,
     // High priority so Android wakes the device (lock screen / app minimized / Doze),
     // shows the heads-up banner and plays the default sound; public so the text shows on the lock screen.
@@ -68,6 +69,8 @@ const sendNotificationOnesignal = async (playerIds, title, message, types, getId
       ...(serviceId || isClaim
         ? { serviceId: String(serviceId || getId || "") }
         : {}),
+      // The app opens the admin chat only when serviceId is present and empty
+      ...(types === "new-message" && !serviceId ? { serviceId: "" } : {}),
     }
   };
 
@@ -84,7 +87,8 @@ const sendNotificationOnesignal = async (playerIds, title, message, types, getId
     );
     console.log("========= Send Notification Successfully=========:", response.data)
   } catch (error) {
-    console.error('Error sending notification:', error);
+    // Never log the whole axios error: it contains the API key header
+    console.error('Error sending notification:', error.response?.data || error.message);
   }
 };
 

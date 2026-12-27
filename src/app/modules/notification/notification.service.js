@@ -123,6 +123,34 @@ const sendNotification = async ({ title, message, user, userType, getId, types, 
     });
   }
 };
+
+const PROFILE_MODELS = { User, Partner };
+// OneSignal accepts at most 2000 ids per request
+const MAX_IDS_PER_PUSH = 2000;
+
+/**
+ * Push only: does not add anything to the in-app notification list.
+ * `users` are User/Partner profile ids, all of the same `userType`.
+ */
+const sendPushOnly = async ({ users, userType, title, message, types, getId, notice, serviceId }) => {
+  try {
+    const Profile = PROFILE_MODELS[userType];
+    if (!Profile || !users?.length) return;
+
+    const authIds = await Profile.find({ _id: { $in: users } }).distinct("authId");
+    const auths = await Auth.find({ _id: { $in: authIds } }).select("playerIds").lean();
+    const playerIds = [...new Set(auths.flatMap((auth) => auth.playerIds || []).filter(Boolean))];
+
+    for (let i = 0; i < playerIds.length; i += MAX_IDS_PER_PUSH) {
+      await sendNotificationOnesignal(
+        playerIds.slice(i, i + MAX_IDS_PER_PUSH), title, message, types, getId, notice, serviceId
+      );
+    }
+  } catch (error) {
+    console.error("Error sending push:", error.message);
+  }
+};
+
 const emitNotification = (receiver, notification) => {
   if (global.io) {
     const socketIo = global.io;
@@ -246,6 +274,7 @@ const deleteUserNotification = async (req) => {
 };
 
 const NotificationService = {
+  sendPushOnly,
   handleNotification,
   sendNotification,
   emitNotification,
