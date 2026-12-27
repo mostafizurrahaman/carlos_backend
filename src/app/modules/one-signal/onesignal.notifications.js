@@ -1,6 +1,10 @@
 const { default: axios } = require("axios");
 const config = require("../../../config");
 
+// High-importance channel created by the Android app (MainActivity.kt). On Android 8+ the
+// sound and banner come from the channel. App versions without it use OneSignal's default.
+const ANDROID_CHANNEL_ID = "xmoveit_alerts";
+
 
 const sendNotificationOnesignal = async (playerIds, title, message, types, getId, notice, serviceId) => {
   let router = "";
@@ -10,7 +14,12 @@ const sendNotificationOnesignal = async (playerIds, title, message, types, getId
 
   switch (types) {
     case "service":
+    case "payment_timeout":
+    case "payment_failed":
       router = "serviceDetails";
+      break;
+    case "service_payment":
+      router = "service_payment";
       break;
     case "reschedule":
       router = "reschedule";
@@ -50,6 +59,7 @@ const sendNotificationOnesignal = async (playerIds, title, message, types, getId
     // shows the heads-up banner and plays the default sound; public so the text shows on the lock screen.
     priority: 10,
     android_visibility: 1,
+    existing_android_channel_id: ANDROID_CHANNEL_ID,
     ios_sound: "default",
     data: {
       route: router,

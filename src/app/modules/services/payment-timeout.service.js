@@ -1,143 +1,110 @@
 const Services = require("./services.model");
-const Partner = require("../partner/partner.model");
-const User = require("../user/user.model");
-const Notification = require("../notification/notification.model");
+const { Bids } = require("../bid/bid.model");
+const { ENUM_SERVICE_STATUS } = require("../../../utils/enums");
 const { NotificationService } = require("../notification/notification.service");
 
-// Check for unpaid services after 1 hour
+const PAYMENT_WINDOW_MS = 60 * 60 * 1000; // 1 hour
+const CHECK_INTERVAL_MS = 60 * 1000; // 1 minute
+
+const unpaidFilter = (cutoff) => ({
+  confirmedAt: { $ne: null, $lte: cutoff },
+  confirmedPartner: { $ne: null },
+  paymentStatus: "pending",
+  status: { $in: [ENUM_SERVICE_STATUS.PENDING, ENUM_SERVICE_STATUS.ACCEPTED] },
+});
+
+// Reopens the service for other offers. The filter is checked again inside the update, so a
+// payment that lands in between is never reverted and each timeout is handled only once.
+// Returns the service as it was before the reset, or null if there was nothing to revert.
+const revertUnpaidService = async (serviceId, cutoff) => {
+  const previous = await Services.findOneAndUpdate(
+    { _id: serviceId, ...unpaidFilter(cutoff) },
+    {
+      $set: {
+        confirmedPartner: null,
+        confirmedAt: null,
+        winBid: null,
+        transactionId: null,
+        status: ENUM_SERVICE_STATUS.PENDING,
+      },
+    },
+    { new: false },
+  );
+  if (!previous) return null;
+
+  await Bids.updateMany({ service: serviceId }, { $set: { status: "Pending" } });
+  return previous;
+};
+
+const notifyPaymentTimeout = async (service) => {
+  // move: the customer pays. sell: the partner (buyer) pays.
+  const partnerPays = service.mainService === "sell";
+
+  await NotificationService.sendNotification({
+    title: {
+      eng: "Payment Timeout - Offer Cancelled",
+      span: "Tiempo de pago agotado - Oferta cancelada",
+    },
+    message: partnerPays
+      ? {
+          eng: "The buyer did not complete the payment within 1 hour. You can now accept other offers.",
+          span: "El comprador no completó el pago en 1 hora. Ahora puedes aceptar otras ofertas.",
+        }
+      : {
+          eng: "Your payment was not completed within 1 hour, so the offer was cancelled. You can accept an offer again.",
+          span: "Tu pago no se completó en 1 hora, por lo que la oferta fue cancelada. Puedes volver a aceptar una oferta.",
+        },
+    user: service.user,
+    userType: "User",
+    getId: service._id,
+    types: "payment_timeout",
+  });
+
+  await NotificationService.sendNotification({
+    title: {
+      eng: "Payment Failed - Offer Lost",
+      span: "Pago fallido - Oferta perdida",
+    },
+    message: partnerPays
+      ? {
+          eng: "Your payment was not completed within the time limit. The offer has been cancelled.",
+          span: "Tu pago no se completó en el tiempo límite. La oferta ha sido cancelada.",
+        }
+      : {
+          eng: "The customer did not complete the payment within the time limit. The offer has been cancelled.",
+          span: "El cliente no completó el pago en el tiempo límite. La oferta ha sido cancelada.",
+        },
+    user: service.confirmedPartner,
+    userType: "Partner",
+    getId: service._id,
+    types: "payment_failed",
+  });
+};
+
+// Cancels confirmed services that were not paid within 1 hour and tells both parties
 const checkPaymentTimeout = async () => {
   try {
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000); // 1 hour ago
+    const cutoff = new Date(Date.now() - PAYMENT_WINDOW_MS);
+    const expired = await Services.find(unpaidFilter(cutoff)).select("_id");
 
-    // Find services where:
-    // - Payment is pending
-    // - Service was confirmed more than 1 hour ago
-    // - Payment hasn't been processed
-    const expiredServices = await Services.find({
-      confirmedAt: {
-        $lt: oneHourAgo,
-        $ne: null,
-      },
-      paymentStatus: "pending",
-      status: { $in: ["pending", "accepted"] },
-    }).populate("user confirmedPartner");
-
-    if (expiredServices.length === 0) {
-      console.log("[Payment Timeout] No expired unpaid services found.");
-      return;
-    }
-
-    console.log(`[Payment Timeout] Found ${expiredServices.length} expired unpaid services.`);
-
-    for (const service of expiredServices) {
-      // Send notification to user
-      await sendPaymentTimeoutNotification(service);
-
-      // Reset the service to accept other offers
-      await resetServiceForOtherOffers(service);
+    for (const { _id } of expired) {
+      const service = await revertUnpaidService(_id, cutoff);
+      if (!service) continue;
+      console.log(`[Payment Timeout] Service ${_id} reset to accept other offers`);
+      await notifyPaymentTimeout(service);
     }
   } catch (error) {
     console.error("[Payment Timeout] Error checking payment timeout:", error.message);
   }
 };
 
-// Send notification to user about payment timeout
-const sendPaymentTimeoutNotification = async (service) => {
-  try {
-    const partnerName = service.confirmedPartner?.name || "Partner";
-
-    await NotificationService.sendNotification({
-      title: {
-        eng: "Payment Timeout - Offer Cancelled",
-        span: "Tiempo de pago agotado - Oferta cancelada",
-      },
-      message: {
-        eng: `${partnerName} did not complete payment within 1 hour. You can now accept other offers.`,
-        span: `${partnerName} no completó el pago dentro de 1 hora. Ahora puede aceptar otras ofertas.`,
-      },
-      user: service.user._id,
-      userType: "User",
-      getId: service._id,
-      types: "payment_timeout",
-      status: "unread",
-    });
-
-    console.log(`[Payment Timeout] Notification sent to user ${service.user._id} for service ${service._id}`);
-  } catch (error) {
-    console.error("[Payment Timeout] Error sending notification:", error.message);
-  }
-};
-
-// Reset service to accept other partner offers
-const resetServiceForOtherOffers = async (service) => {
-  try {
-    await Services.findByIdAndUpdate(
-      service._id,
-      {
-        confirmedPartner: null,
-        confirmedAt: null,
-        paymentStatus: "pending",
-        status: "pending", // Reset to pending so other partners can bid
-        transactionId: null,
-      },
-      { new: true, runValidators: true }
-    );
-
-    console.log(
-      `[Payment Timeout] Service ${service._id} reset to accept other offers`
-    );
-
-    // Notify the failed partner (optional)
-    await notifyPartnerPaymentFailed(service.confirmedPartner._id, service);
-  } catch (error) {
-    console.error("[Payment Timeout] Error resetting service:", error.message);
-  }
-};
-
-// Notify partner about payment failure
-const notifyPartnerPaymentFailed = async (partnerId, service) => {
-  try {
-    const partnerNotification = new Notification({
-      title: {
-        eng: "Payment Failed - Offer Lost",
-        span: "Pago fallido - Oferta perdida",
-      },
-      message: {
-        eng: "Your payment was not completed within the time limit. The offer has been cancelled.",
-        span: "Tu pago no se completó en el tiempo límite. La oferta ha sido cancelada.",
-      },
-      user: partnerId,
-      userType: "Partner",
-      getId: service._id,
-      types: "payment_failed",
-      status: "unread",
-    });
-
-    await partnerNotification.save();
-    console.log(`[Payment Timeout] Partner ${partnerId} notified of payment failure`);
-  } catch (error) {
-    console.error("[Payment Timeout] Error notifying partner:", error.message);
-  }
-};
-
-// Start interval checker (runs every 5 minutes)
 const startPaymentTimeoutChecker = () => {
   console.log("[Payment Timeout] Starting payment timeout checker...");
-  
-  // Run immediately on startup
   checkPaymentTimeout();
-
-  // Then run every 5 minutes
-  const intervalId = setInterval(() => {
-    checkPaymentTimeout();
-  }, 5 * 60 * 1000); // 5 minutes
-
-  return intervalId;
+  return setInterval(checkPaymentTimeout, CHECK_INTERVAL_MS);
 };
 
 module.exports = {
   checkPaymentTimeout,
   startPaymentTimeoutChecker,
-  sendPaymentTimeoutNotification,
-  resetServiceForOtherOffers,
 };

@@ -50,4 +50,11 @@ router
     ),
      AuthController.phoneOTPVerifications)
 
+  .post("/player-id",
+    auth(
+      ENUM_USER_ROLE.USER,
+      ENUM_USER_ROLE.PARTNER,
+    ),
+    AuthController.updatePlayerId)
+
 module.exports = router;

@@ -176,6 +176,15 @@ const phoneOTPVerifications = catchAsync(async (req, res) => {
 });
 
 
+const updatePlayerId = catchAsync(async (req, res) => {
+  await AuthService.updatePlayerId(req.user, req.body);
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: "Device registered for notifications",
+  });
+});
+
 const AuthController = {
   registrationAccount,
   activateAccount,
@@ -189,7 +198,8 @@ const AuthController = {
   resendCodeForgotAccount,
   OAuthLoginAccount,
   phoneVerifications,
-  phoneOTPVerifications
+  phoneOTPVerifications,
+  updatePlayerId,
 };
 
 module.exports = { AuthController };

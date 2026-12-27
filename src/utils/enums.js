@@ -98,6 +98,8 @@ const ENUM_NOTIFICATION_TYPE = {
   RESCHEDULE: 'reschedule',
   COMPLETE_STATUS:"complete-status",
   SERVICE_PAYMENT:"service_payment",
+  PAYMENT_TIMEOUT: "payment_timeout",
+  PAYMENT_FAILED: "payment_failed",
   // Claims: the app routes any type containing "claim" to the Claims screen
   CLAIM: "claim",
   CLAIM_IN_PROGRESS: "claim_in_progress",

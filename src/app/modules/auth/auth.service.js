@@ -23,6 +23,36 @@ const {
   checkLegalConsentStatus,
 } = require("../manage/legalAgreement.service");
 
+const MAX_PLAYER_IDS = 5;
+
+// Links a device (OneSignal subscription id) to one account. The device is removed from any
+// other account so a shared phone only gets the pushes of whoever is logged in now.
+const linkPlayerId = async (authId, playerId) => {
+  if (typeof playerId !== "string" || !playerId.trim()) return false;
+  const id = playerId.trim();
+
+  await Auth.updateMany(
+    { _id: { $ne: authId }, playerIds: id },
+    { $pull: { playerIds: id } },
+  );
+  const auth = await Auth.findById(authId).select("playerIds");
+  if (!auth) return false;
+
+  const others = (auth.playerIds || []).filter((p) => p && p !== id);
+  await Auth.updateOne(
+    { _id: authId },
+    { $set: { playerIds: [...others, id].slice(-MAX_PLAYER_IDS) } },
+  );
+  return true;
+};
+
+const updatePlayerId = async (user, payload) => {
+  const linked = await linkPlayerId(user.authId, payload?.playerId);
+  if (!linked) {
+    throw new ApiError(httpStatus.BAD_REQUEST, "A valid playerId is required");
+  }
+};
+
 // Scheduled task to unset activationCode field
 cron.schedule("* * * * *", async () => {
   try {
@@ -277,11 +307,8 @@ const activateAccount = async (payload) => {
   }
 
   // --------------
-  if (!existAuth.playerIds) {
-    existAuth.playerIds = [];
-  }
-  existAuth.playerIds.push(playerId);
   await existAuth.save();
+  await linkPlayerId(existAuth._id, playerId);
   // ------------
 
   const accessToken = jwtHelpers.createToken(
@@ -364,12 +391,7 @@ const loginAccount = async (payload) => {
     throw new ApiError(500, "User not found");
   }
   // --------------
-  isAuth.playerIds = (isAuth.playerIds || []).filter((id) => id !== playerId);
-  isAuth.playerIds.push(playerId);
-  if (isAuth.playerIds.length > 5) {
-    isAuth.playerIds.shift();
-  }
-  await isAuth.save();
+  await linkPlayerId(isAuth._id, playerId);
 
   // ------------
   const accessToken = jwtHelpers.createToken(
@@ -745,14 +767,7 @@ const OAuthLoginAccount = async (payload) => {
       ({ accessToken, refreshToken } = generateTokens(isAuth, userDetails));
 
       // --------------
-      isAuth.playerIds = (isAuth.playerIds || []).filter(
-        (id) => id !== playerId,
-      );
-      isAuth.playerIds.push(playerId);
-      if (isAuth.playerIds.length > 5) {
-        isAuth.playerIds.shift();
-      }
-      await isAuth.save();
+      await linkPlayerId(isAuth._id, playerId);
       // ------------
 
       return {
@@ -788,7 +803,7 @@ const OAuthLoginAccount = async (payload) => {
       }
 
       payload.authId = authUser._id;
-      payload.playerIds = [playerId];
+      await linkPlayerId(authUser._id, playerId);
 
       // Create new user based on role
       let result;
@@ -904,6 +919,7 @@ const AuthService = {
   resendCodeForgotAccount,
   OAuthLoginAccount,
   phoneOTPVerifications,
+  updatePlayerId,
 };
 
 module.exports = { AuthService };

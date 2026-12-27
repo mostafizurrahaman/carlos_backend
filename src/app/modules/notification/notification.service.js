@@ -100,9 +100,9 @@ const sendNotification = async ({ title, message, user, userType, getId, types, 
       return;
     }
 
-    const playerIds = authDb.playerIds;
-    console.log("playerIds",playerIds)
-    if (!playerIds || playerIds.length === 0) {
+    // Older logins could store empty ids; one of them makes OneSignal reject the whole push
+    const playerIds = (authDb.playerIds || []).filter(Boolean);
+    if (playerIds.length === 0) {
       console.error(`No player IDs found for auth ID ${authId}`);
       return;
     }
