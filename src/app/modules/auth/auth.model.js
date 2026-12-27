@@ -4,6 +4,10 @@ const config = require("../../../config");
 const validator = require("validator");
 const { Schema, model } = mongoose;
 
+// Never sent to a client. Profiles populate the whole auth document, so these are
+// removed whenever it becomes JSON; server code still reads them from the document.
+const SECRET_FIELDS = ["password", "activationCode", "verifyCode", "verifyOtp"];
+
 const AuthSchema = new Schema(
   {
     name: {
@@ -71,6 +75,12 @@ const AuthSchema = new Schema(
     },
   },{
     timestamps: true,
+    toJSON: {
+      transform: (_doc, ret) => {
+        SECRET_FIELDS.forEach((field) => delete ret[field]);
+        return ret;
+      },
+    },
   }
 );
 
@@ -114,3 +124,4 @@ AuthSchema.pre("save", async function (next) {
 const Auth = model("Auth", AuthSchema);
 
 module.exports = Auth;
+module.exports.SECRET_FIELDS = SECRET_FIELDS;

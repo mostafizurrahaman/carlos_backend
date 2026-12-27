@@ -1,5 +1,6 @@
 const httpStatus = require("http-status");
 const Auth = require("../auth/auth.model");
+const { SECRET_FIELDS } = Auth;
 const User = require("../user/user.model");
 const QueryBuilder = require("../../../builder/queryBuilder");
 const ApiError = require("../../../errors/ApiError");
@@ -156,6 +157,8 @@ const getPaddingPartner = async (query) => {
     {
       $unwind: "$authId",
     },
+    // Raw query: the Auth model's own JSON filter does not apply here
+    { $unset: SECRET_FIELDS.map((field) => `authId.${field}`) },
     // { 
     // $project: {
     //   _id: 1,
