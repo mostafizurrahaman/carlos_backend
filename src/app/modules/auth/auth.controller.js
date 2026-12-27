@@ -185,6 +185,15 @@ const updatePlayerId = catchAsync(async (req, res) => {
   });
 });
 
+const removePlayerId = catchAsync(async (req, res) => {
+  await AuthService.removePlayerId(req.user, req.body);
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: "Device removed from notifications",
+  });
+});
+
 const AuthController = {
   registrationAccount,
   activateAccount,
@@ -200,6 +209,7 @@ const AuthController = {
   phoneVerifications,
   phoneOTPVerifications,
   updatePlayerId,
+  removePlayerId,
 };
 
 module.exports = { AuthController };

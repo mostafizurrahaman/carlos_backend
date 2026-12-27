@@ -57,4 +57,11 @@ router
     ),
     AuthController.updatePlayerId)
 
+  .delete("/player-id",
+    auth(
+      ENUM_USER_ROLE.USER,
+      ENUM_USER_ROLE.PARTNER,
+    ),
+    AuthController.removePlayerId)
+
 module.exports = router;

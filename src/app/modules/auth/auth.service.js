@@ -53,6 +53,15 @@ const updatePlayerId = async (user, payload) => {
   }
 };
 
+// Logout: this device must stop getting the pushes of the account
+const removePlayerId = async (user, payload) => {
+  const id = typeof payload?.playerId === "string" ? payload.playerId.trim() : "";
+  if (!id) {
+    throw new ApiError(httpStatus.BAD_REQUEST, "A valid playerId is required");
+  }
+  await Auth.updateOne({ _id: user.authId }, { $pull: { playerIds: id } });
+};
+
 // Scheduled task to unset activationCode field
 cron.schedule("* * * * *", async () => {
   try {
@@ -920,6 +929,7 @@ const AuthService = {
   OAuthLoginAccount,
   phoneOTPVerifications,
   updatePlayerId,
+  removePlayerId,
 };
 
 module.exports = { AuthService };
