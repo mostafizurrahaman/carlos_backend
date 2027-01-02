@@ -1113,8 +1113,6 @@ const updateServicesStatusUser = async (req) => {
         );
       }
       const amount = Number(transaction.partnerAmount);
-      receivedUser.wallet = (receivedUser.wallet || 0) + amount;
-      await receivedUser.save();
 
       const bankAccount = await StripeAccount.findOne({ user: transaction.receiveUser });
 
@@ -1148,15 +1146,14 @@ const updateServicesStatusUser = async (req) => {
 
       // Convert USD to MXN for the payout
       const { recovered: debtRecovered, payable: payoutAmount } = payoutAfterDebt(receivedUser, amount);
-      await sendPayout({ amountUsd: payoutAmount, destination: bankAccount?.stripeAccountId });
+      await sendPayout({
+        amountUsd: payoutAmount,
+        destination: bankAccount?.stripeAccountId,
+        transactionId: transaction._id,
+      });
+      const firstTime = await finishPayout({ transaction, receivedUser, amount, recovered: debtRecovered });
 
-      // console.log("Payout successful:", payout);
-
-      transaction.isFinish = true;
-      await transaction.save();
-      await settleClaimDebt(receivedUser, debtRecovered);
-
-      await NotificationService.sendNotification({
+      if (firstTime) await NotificationService.sendNotification({
         title: {
           eng: "Payment Received",
           span: "Pago Recibido"
@@ -1354,9 +1351,6 @@ const updateSellServicesStatusPartner = async (req) => {
         );
       }
       const amount = Number(transaction.partnerAmount);
-      // console.log("===========amount", amount)
-      receivedUser.wallet = (receivedUser.wallet || 0) + amount;
-      await receivedUser.save();
 
       const bankAccount = await StripeAccount.findOne({ user: transaction.receiveUser });
 
@@ -1389,13 +1383,14 @@ const updateSellServicesStatusPartner = async (req) => {
 
       // Convert USD to MXN for the payout
       const { recovered: debtRecovered, payable: payoutAmount } = payoutAfterDebt(receivedUser, amount);
-      await sendPayout({ amountUsd: payoutAmount, destination: bankAccount?.stripeAccountId });
+      await sendPayout({
+        amountUsd: payoutAmount,
+        destination: bankAccount?.stripeAccountId,
+        transactionId: transaction._id,
+      });
+      const firstTime = await finishPayout({ transaction, receivedUser, amount, recovered: debtRecovered });
 
-      transaction.isFinish = true;
-      await transaction.save();
-      await settleClaimDebt(receivedUser, debtRecovered);
-
-      await NotificationService.sendNotification({
+      if (firstTime) await NotificationService.sendNotification({
         title: {
           eng: "Payment Received",
           span: "Pago Recibido"
@@ -1587,8 +1582,6 @@ const updateServicesStatus = async (status, serviceId) => {
         );
       }
       const amount = Number(transaction.partnerAmount);
-      receivedUser.wallet = (receivedUser.wallet || 0) + amount;
-      await receivedUser.save();
 
       const bankAccount = await StripeAccount.findOne({ user: transaction.receiveUser });
 
@@ -1622,15 +1615,14 @@ const updateServicesStatus = async (status, serviceId) => {
 
       // Convert USD to MXN for the payout
       const { recovered: debtRecovered, payable: payoutAmount } = payoutAfterDebt(receivedUser, amount);
-      await sendPayout({ amountUsd: payoutAmount, destination: bankAccount?.stripeAccountId });
+      await sendPayout({
+        amountUsd: payoutAmount,
+        destination: bankAccount?.stripeAccountId,
+        transactionId: transaction._id,
+      });
+      const firstTime = await finishPayout({ transaction, receivedUser, amount, recovered: debtRecovered });
 
-      // console.log("Payout successful:", payout);
-
-      transaction.isFinish = true;
-      await transaction.save();
-      await settleClaimDebt(receivedUser, debtRecovered);
-
-      await NotificationService.sendNotification({
+      if (firstTime) await NotificationService.sendNotification({
         title: {
           eng: "Payment Received",
           span: "Pago Recibido"
@@ -1710,27 +1702,65 @@ const payoutAfterDebt = (receivedUser, amount) => {
   return { recovered: Math.round(recovered * 100) / 100, payable: Math.round((amount - recovered) * 100) / 100 };
 };
 
-const settleClaimDebt = async (receivedUser, recovered) => {
-  if (!(recovered > 0)) return;
-  receivedUser.claimDebt = Math.round(((Number(receivedUser.claimDebt) || 0) - recovered) * 100) / 100;
-  await receivedUser.save();
+// Call once the money is out. Only the first caller closes the payment and credits
+// the wallet, so a double tap or a retry never credits twice.
+const finishPayout = async ({ transaction, receivedUser, amount, recovered }) => {
+  const closed = await Transaction.findOneAndUpdate(
+    { _id: transaction._id, isFinish: { $ne: true } },
+    { $set: { isFinish: true } },
+  );
+  if (!closed) return false;
+  await receivedUser.constructor.updateOne(
+    { _id: receivedUser._id },
+    { $inc: { wallet: amount, ...(recovered > 0 && { claimDebt: -recovered }) } },
+  );
+  return true;
 };
 
 // Transfer + bank payout in MXN for an amount in USD. A zero amount sends nothing.
-const sendPayout = async ({ amountUsd, destination, keyPrefix, transactionId }) => {
+// Safe to repeat for the same transaction: a transfer that went through is remembered
+// and not sent again, and simultaneous calls share the same idempotency keys.
+const sendPayout = async ({ amountUsd, destination, transactionId }) => {
   if (!(amountUsd > 0)) return null;
-  const { pesoCost } = await VariableCount.convertDollarToPeso(amountUsd);
-  const units = Math.round(pesoCost * 100);
-  const withKey = (suffix) => (keyPrefix ? { idempotencyKey: `${keyPrefix}-${suffix}-${transactionId}-${units}` } : {});
-  const transfer = await stripe.transfers.create(
-    { amount: units, currency: "mxn", destination },
-    withKey("transfer"),
+  const saved = await Transaction.findById(transactionId).select("payoutTransfer payoutAttempt").lean();
+  const attempt = saved?.payoutAttempt || 0;
+  const key = (step) => `service-${step}-${transactionId}-${attempt}`;
+
+  const send = async (request) => {
+    try {
+      return await request();
+    } catch (error) {
+      // Stripe repeats its first answer for a used key, so after a definite refusal
+      // (e.g. not enough balance) the next try needs new keys. Not after a timeout:
+      // there the money may have moved.
+      if (["StripeInvalidRequestError", "StripeCardError", "StripePermissionError"].includes(error.type)) {
+        await Transaction.updateOne({ _id: transactionId }, { $set: { payoutAttempt: attempt + 1 } });
+      }
+      throw error;
+    }
+  };
+
+  let transfer = saved?.payoutTransfer?.id ? saved.payoutTransfer : null;
+  if (!transfer) {
+    const { pesoCost } = await VariableCount.convertDollarToPeso(amountUsd);
+    const units = Math.round(pesoCost * 100);
+    const created = await send(() =>
+      stripe.transfers.create(
+        { amount: units, currency: "mxn", destination },
+        { idempotencyKey: key("transfer") },
+      ),
+    );
+    transfer = { id: created.id, units };
+    await Transaction.updateOne({ _id: transactionId }, { $set: { payoutTransfer: transfer } });
+  }
+
+  const payout = await send(() =>
+    stripe.payouts.create(
+      { amount: transfer.units, currency: "mxn" },
+      { stripeAccount: destination, idempotencyKey: key("payout") },
+    ),
   );
-  const payout = await stripe.payouts.create(
-    { amount: units, currency: "mxn" },
-    { stripeAccount: destination, ...withKey("payout") },
-  );
-  return { transfer, payout, units };
+  return { transfer, payout, units: transfer.units };
 };
 
 // Releases a partner/seller payout that was deferred while a claim was open.
@@ -1820,22 +1850,18 @@ const releaseHeldPayout = async (serviceId) => {
       throw new ApiError(httpStatus.BAD_REQUEST, "Payment Receive Back Account Not Found.");
     }
 
-    // Idempotency keys: a release triggered twice (claim decision + account connect) pays once
+    // A release triggered twice (claim decision + account connect) pays once
     await sendPayout({
       amountUsd: payable,
       destination: bankAccount.stripeAccountId,
-      keyPrefix: "held",
       transactionId: transaction._id,
     });
   }
 
-  transaction.isFinish = true;
-  await transaction.save();
-  await settleClaimDebt(receivedUser, recovered);
-
   // The wallet shows the net entitlement (debt already reduced it when it was created)
-  receivedUser.wallet = (receivedUser.wallet || 0) + amount;
-  await receivedUser.save();
+  if (!(await finishPayout({ transaction, receivedUser, amount, recovered }))) {
+    return { released: false, reason: "already-paid" };
+  }
 
   await completeService();
 

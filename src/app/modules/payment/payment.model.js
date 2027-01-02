@@ -75,6 +75,16 @@ const transactionSchema = new Schema({
     type: Boolean,
     default: false,
   },
+  // Payout progress (sendPayout in services.service.js): the transfer already sent to
+  // the receiver, and how many times Stripe refused (makes new idempotency keys)
+  payoutTransfer: {
+    id: { type: String },
+    units: { type: Number },
+  },
+  payoutAttempt: {
+    type: Number,
+    default: 0,
+  },
   paymentDetails: {
     email: {
       type: String,
